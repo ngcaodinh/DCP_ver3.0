@@ -23,11 +23,12 @@ const SENSITIVE_CONTEXT_KEYS = new Set([
 const CANONICAL_AUDIT_ACTIONS: readonly AdminAuditAction[] = [
   'MANUAL_APPROVE', 'MANUAL_REJECT', 'MANUAL_BANK_ACCOUNT_VIEW',
   'OVERRIDE_VOTE_APPROVE', 'OVERRIDE_VOTE_REJECT', 'OVERRIDE_EXPIRED',
-  'FEEDBACK_FLAG', 'FEEDBACK_UNFLAG', 'FEEDBACK_DELETE', 'FEEDBACK_RESTORE', 'SBT_MINT_RERUN_REQUESTED',
+  'FEEDBACK_FLAG', 'FEEDBACK_UNFLAG', 'FEEDBACK_DELETE', 'FEEDBACK_RESTORE', 'FEEDBACK_SNAPSHOT_ACCESS', 'SBT_MINT_RERUN_REQUESTED',
   'SBT_MINT_RERUN_ENQUEUED', 'SBT_MINT_RERUN_DISPATCH_FAILED', 'AUDITOR_PAYOUT_BURN_RETRY_REQUESTED', 'AUDITOR_REWARD_PAYOUT_CANCEL_REQUESTED',
   'COMMITTEE_SEAT_CREATED', 'COMMITTEE_SEAT_SUSPENDED', 'COMMITTEE_SEATS_BOOTSTRAPPED',
   'DISBURSEMENT_COMMITTEE_VOTE_APPROVE', 'DISBURSEMENT_COMMITTEE_VOTE_REJECT', 'DISBURSEMENT_COMMITTEE_EXECUTION_RECOVERED',
-  'DISBURSEMENT_COMMITTEE_ON_CHAIN_DECISION_RECOVERED', 'ARBITRATION_ON_CHAIN_DECISION_RECOVERED'
+  'DISBURSEMENT_COMMITTEE_ON_CHAIN_DECISION_RECOVERED', 'ARBITRATION_ON_CHAIN_DECISION_RECOVERED',
+  'EVIDENCE_POSTHOC_LOCALIZATION_RESOLVED'
 ] as const;
 const AUDIT_READ_PROJECTION = [
   'actionId', 'actorType', 'adminId', 'adminRole', 'actionType', 'targetId', 'targetType',
@@ -46,6 +47,7 @@ const ACTION_TARGET_TYPES: Record<AdminAuditAction, AdminAuditTargetType> = {
   FEEDBACK_UNFLAG: 'BENEFICIARY_FEEDBACK',
   FEEDBACK_DELETE: 'BENEFICIARY_FEEDBACK',
   FEEDBACK_RESTORE: 'BENEFICIARY_FEEDBACK',
+  FEEDBACK_SNAPSHOT_ACCESS: 'FEEDBACK_PURGE_SNAPSHOT',
   SBT_MINT_RERUN_REQUESTED: 'SBT_MINT_REQUEST',
   SBT_MINT_RERUN_ENQUEUED: 'SBT_MINT_REQUEST',
   SBT_MINT_RERUN_DISPATCH_FAILED: 'SBT_MINT_REQUEST',
@@ -58,7 +60,8 @@ const ACTION_TARGET_TYPES: Record<AdminAuditAction, AdminAuditTargetType> = {
   DISBURSEMENT_COMMITTEE_VOTE_REJECT: 'DISBURSEMENT_REQUEST',
   DISBURSEMENT_COMMITTEE_EXECUTION_RECOVERED: 'DISBURSEMENT_REQUEST',
   DISBURSEMENT_COMMITTEE_ON_CHAIN_DECISION_RECOVERED: 'DISBURSEMENT_REQUEST',
-  ARBITRATION_ON_CHAIN_DECISION_RECOVERED: 'PROJECT_ARBITRATION'
+  ARBITRATION_ON_CHAIN_DECISION_RECOVERED: 'PROJECT_ARBITRATION',
+  EVIDENCE_POSTHOC_LOCALIZATION_RESOLVED: 'EVIDENCE_POSTHOC_LOCALIZATION'
 };
 
 const ACTION_CONTEXT_KEYS: Record<AdminAuditAction, readonly string[]> = {
@@ -72,6 +75,7 @@ const ACTION_CONTEXT_KEYS: Record<AdminAuditAction, readonly string[]> = {
   FEEDBACK_UNFLAG: ['feedbackId', 'projectId', 'isFlaggedBefore', 'isFlaggedAfter', 'riskScore', 'reason'],
   FEEDBACK_DELETE: ['feedbackId', 'projectId', 'rating', 'riskScore', 'isFlaggedBefore', 'source', 'submittedAt', 'purgeAfter', 'reason'],
   FEEDBACK_RESTORE: ['feedbackId', 'projectId', 'riskScore', 'deletedAt', 'deletedByAdminId', 'daysBeforePurge', 'reason'],
+  FEEDBACK_SNAPSHOT_ACCESS: ['snapshotId', 'feedbackId', 'decisionId', 'accessGrantedAt'],
   SBT_MINT_RERUN_REQUESTED: ['mintRequestId', 'sbtId', 'previousStatus', 'previousAttemptNumber', 'reRunCount', 'jobId', 'enqueueResult', 'outboxEventId', 'dispatchAttempt'],
   SBT_MINT_RERUN_ENQUEUED: ['mintRequestId', 'sbtId', 'previousStatus', 'previousAttemptNumber', 'reRunCount', 'jobId', 'enqueueResult', 'outboxEventId', 'dispatchAttempt'],
   SBT_MINT_RERUN_DISPATCH_FAILED: ['mintRequestId', 'sbtId', 'previousStatus', 'previousAttemptNumber', 'reRunCount', 'jobId', 'enqueueResult', 'outboxEventId', 'dispatchAttempt'],
@@ -84,7 +88,8 @@ const ACTION_CONTEXT_KEYS: Record<AdminAuditAction, readonly string[]> = {
   DISBURSEMENT_COMMITTEE_VOTE_REJECT: ['requestId', 'vote', 'outcome', 'gpsRiskAcknowledged'],
   DISBURSEMENT_COMMITTEE_EXECUTION_RECOVERED: ['requestId', 'executionStatus'],
   DISBURSEMENT_COMMITTEE_ON_CHAIN_DECISION_RECOVERED: ['requestId', 'onChainDecisionStatus', 'scope'],
-  ARBITRATION_ON_CHAIN_DECISION_RECOVERED: ['arbitrationId', 'onChainDecisionStatus']
+  ARBITRATION_ON_CHAIN_DECISION_RECOVERED: ['arbitrationId', 'onChainDecisionStatus'],
+  EVIDENCE_POSTHOC_LOCALIZATION_RESOLVED: ['projectId', 'module', 'initialAssuranceLevel', 'resolvedAssuranceLevel', 'attemptCount']
 };
 
 export type RecordAdminAuditLogInput = {
@@ -403,5 +408,6 @@ function isAdminAuditTargetType(value: unknown): value is AdminAuditTargetType {
     || value === 'SBT_MINT_REQUEST'
     || value === 'AUDITOR_PAYOUT'
     || value === 'COMMITTEE_SEAT'
-    || value === 'PROJECT_ARBITRATION';
+    || value === 'PROJECT_ARBITRATION'
+    || value === 'EVIDENCE_POSTHOC_LOCALIZATION';
 }

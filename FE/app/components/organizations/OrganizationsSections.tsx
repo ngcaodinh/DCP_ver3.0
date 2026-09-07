@@ -4,7 +4,8 @@ import { transparencyTransactionRows } from './mockData';
 import { ApiErrorDetail, ApiErrorResponse, fetchApi, buildApiUrl } from '@/app/utils/apiClient';
 import { readAuthSession } from '@/app/utils/authSession';
 import IpfsEvidencePreviewCard from '@/app/components/common/IpfsEvidencePreviewCard';
-import { EvidenceCameraCapture } from '@/app/components/common/evidenceCamera/EvidenceCameraCapture';
+import { FieldSessionEvidenceCameraCapture } from '@/app/components/common/evidenceCamera/FieldSessionEvidenceCameraCapture';
+import { removeDraft } from '@/app/utils/offlineEvidenceStore';
 import type { CapturedEvidencePhoto } from '@/app/components/common/evidenceCamera/types';
 import { DashboardDonationHistoryItem, DashboardFeaturedProject, ProjectSummary, StatisticItem, TimelineItem } from './types';
 
@@ -1927,6 +1928,7 @@ export function CreateDisbursementModal({
         })
       });
 
+      await Promise.allSettled(evidencePhotos.map(photo => removeDraft(photo.localId)));
       onCreated(createResponse.data);
       onClose();
     } catch (error: unknown) {
@@ -2016,7 +2018,8 @@ export function CreateDisbursementModal({
             ) : null}
 
             <div className="md:col-span-2">
-              <EvidenceCameraCapture
+              <FieldSessionEvidenceCameraCapture
+                projectId={project.projectId}
                 maxPhotos={5}
                 photos={evidencePhotos}
                 onChange={nextPhotos => {

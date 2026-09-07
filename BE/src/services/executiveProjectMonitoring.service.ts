@@ -1,4 +1,6 @@
 import { determineGeofenceDeviationLevel, type GeofenceDeviationLevel } from '../constants/geofenceDeviationPolicy';
+import { ASSURANCE_SEVERITY, determineAssuranceLevel, EVIDENCE_ASSURANCE_POLICY, type AssuranceConflict, type AssuranceLevel } from '../constants/evidenceAssurancePolicy';
+import type { ConstraintBundle, PositioningSource } from '../constants/evidenceCapturePolicy';
 import { findUsersByIds } from '../models/authModel';
 import {
   countAuditorFieldReportsByProjectIds,
@@ -46,7 +48,7 @@ export type ExecutiveEvidencePhoto = {
   cid: string;
   source: ExecutiveEvidenceSource;
   gps: GpsCoordinate | null;
-  accuracyMeters: number;
+  accuracyMeters: number | null;
   distanceMeters: number | null;
   distanceToProjectCenterMeters: number | null;
   isInsideGeofence: boolean | null;
@@ -54,6 +56,9 @@ export type ExecutiveEvidencePhoto = {
   isLowAccuracyOverride: boolean;
   lowAccuracyReason: string | null;
   capturedAt: Date | null;
+  assuranceLevel: AssuranceLevel | null;
+  assuranceConflict: AssuranceConflict | null;
+  uncertaintyRadiusMeters: number | null;
 };
 
 export type ExecutiveKycSummary = {
@@ -74,11 +79,15 @@ export function buildExecutiveEvidencePhoto(input: {
   cid: string;
   source: ExecutiveEvidenceSource;
   gps: GpsCoordinate | null;
-  accuracyMeters: number;
+  accuracyMeters: number | null;
   geofence: ProjectGeofenceRecord | null;
   isLowAccuracyOverride: boolean;
   lowAccuracyReason: string | null;
   capturedAt: Date | null;
+  positioningSource?: PositioningSource;
+  fieldSessionId?: string | null;
+  constraintBundle?: ConstraintBundle;
+  clockSkewSeconds?: number;
 }): ExecutiveEvidencePhoto {
   const isInsideGeofence = input.geofence && input.gps
     ? isPointInsidePolygon(input.gps, input.geofence.polygon)
@@ -90,6 +99,17 @@ export function buildExecutiveEvidencePhoto(input: {
   const distanceToProjectCenterMeters = input.geofence && input.gps
     ? haversineDistance(input.gps, input.geofence.centroid)
     : null;
+  const positioningSource = input.positioningSource || (input.gps ? 'FUSED_UNKNOWN' : 'NONE');
+  const constraintBundle = input.constraintBundle?.length ? input.constraintBundle : buildLegacyConstraintBundle(input.gps, input.accuracyMeters, input.capturedAt, positioningSource);
+  const assurance = determineAssuranceLevel({
+    constraintBundle,
+    positioningSource,
+    geofence: input.geofence,
+    isLowAccuracyOverride: input.isLowAccuracyOverride,
+    fieldSessionId: input.fieldSessionId,
+    accuracyMeters: input.accuracyMeters,
+    isClockSkewDegraded: Math.abs(input.clockSkewSeconds || 0) * 1_000 > EVIDENCE_ASSURANCE_POLICY.clockSkewDegradeMs
+  });
   return {
     cid: input.cid,
     source: input.source,
@@ -101,13 +121,33 @@ export function buildExecutiveEvidencePhoto(input: {
     deviationLevel: determineGeofenceDeviationLevel({
       isInsideGeofence,
       distanceMeters,
-      accuracyMeters: input.accuracyMeters,
+      accuracyMeters: input.accuracyMeters ?? 0,
+      positioningSource,
       isLowAccuracyOverride: input.isLowAccuracyOverride
     }),
     isLowAccuracyOverride: input.isLowAccuracyOverride,
     lowAccuracyReason: input.lowAccuracyReason,
-    capturedAt: input.capturedAt
+    capturedAt: input.capturedAt,
+    assuranceLevel: EVIDENCE_ASSURANCE_POLICY.shadowMode ? null : assurance.assuranceLevel,
+    assuranceConflict: EVIDENCE_ASSURANCE_POLICY.shadowMode ? null : assurance.conflict,
+    uncertaintyRadiusMeters: EVIDENCE_ASSURANCE_POLICY.shadowMode ? null : assurance.uncertaintyRadiusMeters
   };
+}
+
+/** Tạo ràng buộc tối thiểu cho ảnh lịch sử để dữ liệu cũ mặc định FUSED_UNKNOWN mà không cần backfill. */
+function buildLegacyConstraintBundle(
+  gps: GpsCoordinate | null,
+  accuracyMeters: number | null,
+  capturedAt: Date | null,
+  positioningSource: PositioningSource
+): ConstraintBundle {
+  if (!gps || accuracyMeters === null) return [];
+  return [{
+    kind: 'GNSS_FIX',
+    capturedAtMs: capturedAt?.getTime() || 0,
+    params: { latitude: gps.lat, longitude: gps.lng, positioningSource },
+    uncertaintyRadiusMeters: accuracyMeters
+  }];
 }
 
 /** Gom record theo projectId để toàn bộ mapper dùng dữ liệu batch thay vì phát sinh query theo từng card. */
@@ -142,7 +182,7 @@ function getAuditorLabel(auditorUserId: string | null | undefined, userNameById:
 }
 
 /** Chuyển GPS từ record camera sang shape chung để nguồn evidence nào cũng đi qua cùng chính sách geofence. */
-function toGpsCoordinate(photo: { gps?: { latitude: number; longitude: number } }): GpsCoordinate | null {
+function toGpsCoordinate(photo: { gps?: { latitude: number; longitude: number } | null }): GpsCoordinate | null {
   return photo.gps ? { lat: photo.gps.latitude, lng: photo.gps.longitude } : null;
 }
 
@@ -219,9 +259,10 @@ export async function listExecutiveActiveProjects(cursor: string | null, limitCo
         .reduce<GeofenceDeviationLevel>((highest, photo) => {
           const geofence = geofenceByProjectId.get(project.projectId) || null;
           const deviationLevel = determineGeofenceDeviationLevel({
-            isInsideGeofence: geofence ? isPointInsidePolygon({ lat: photo.gps.latitude, lng: photo.gps.longitude }, geofence.polygon) : null,
-            distanceMeters: geofence ? distanceFromPointToPolygonMeters({ lat: photo.gps.latitude, lng: photo.gps.longitude }, geofence.polygon) : null,
-            accuracyMeters: photo.accuracyMeters,
+            isInsideGeofence: geofence && photo.gps ? isPointInsidePolygon({ lat: photo.gps.latitude, lng: photo.gps.longitude }, geofence.polygon) : null,
+            distanceMeters: geofence && photo.gps ? distanceFromPointToPolygonMeters({ lat: photo.gps.latitude, lng: photo.gps.longitude }, geofence.polygon) : null,
+            accuracyMeters: photo.accuracyMeters ?? 0,
+            positioningSource: photo.positioningSource || (photo.gps ? 'FUSED_UNKNOWN' : 'NONE'),
             isLowAccuracyOverride: photo.isLowAccuracyOverride
           });
           return DEVIATION_SEVERITY[deviationLevel] > DEVIATION_SEVERITY[highest] ? deviationLevel : highest;
@@ -249,6 +290,7 @@ export type ExecutiveActiveProjectDetail = {
   disbursementEvidence: ExecutiveDisbursementEvidence[];
   evidencePhotos: ExecutiveEvidencePhoto[];
   highestDeviationLevel: GeofenceDeviationLevel;
+  lowestAssuranceLevel: AssuranceLevel | null;
 };
 
 /** Xây batch dữ liệu giám sát ACTIVE để một trang chỉ phát sinh số query hằng thay vì N × 4. */
@@ -294,7 +336,11 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
         geofence,
         isLowAccuracyOverride: photo.isLowAccuracyOverride,
         lowAccuracyReason: photo.lowAccuracyReason,
-        capturedAt: photo.capturedAt
+        capturedAt: photo.capturedAt,
+        positioningSource: photo.positioningSource,
+        fieldSessionId: photo.fieldSessionId,
+        constraintBundle: photo.constraintBundle,
+        clockSkewSeconds: photo.clockSkewSeconds
       }))
       } satisfies ExecutiveFieldReportEvidence));
     const listingVerificationEvidence = (listingVerificationsByProjectId.get(project.projectId) || [])
@@ -310,9 +356,13 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
           gps: toGpsCoordinate(photo),
           accuracyMeters: photo.accuracyMeters,
           geofence,
-          isLowAccuracyOverride: photo.isLowAccuracyOverride,
-          lowAccuracyReason: photo.lowAccuracyReason,
-          capturedAt: photo.capturedAt
+        isLowAccuracyOverride: photo.isLowAccuracyOverride,
+        lowAccuracyReason: photo.lowAccuracyReason,
+        capturedAt: photo.capturedAt,
+        positioningSource: photo.positioningSource,
+        fieldSessionId: photo.fieldSessionId,
+        constraintBundle: photo.constraintBundle,
+        clockSkewSeconds: photo.clockSkewSeconds
         }))
       } satisfies ExecutiveListingVerificationEvidence));
     const disbursementEvidence = (disbursementsByProjectId.get(project.projectId) || []).map(disbursement => ({
@@ -329,7 +379,11 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
         geofence,
         isLowAccuracyOverride: photo.lowAccuracyOverride,
         lowAccuracyReason: photo.lowAccuracyReason,
-        capturedAt: photo.capturedAt
+        capturedAt: photo.capturedAt,
+        positioningSource: photo.positioningSource,
+        fieldSessionId: photo.fieldSessionId,
+        constraintBundle: photo.constraintBundle,
+        clockSkewSeconds: photo.clockSkewSeconds
       }))
     } satisfies ExecutiveDisbursementEvidence));
     const evidencePhotos = [
@@ -341,6 +395,10 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
       (highest, photo) => DEVIATION_SEVERITY[photo.deviationLevel] > DEVIATION_SEVERITY[highest] ? photo.deviationLevel : highest,
       geofence ? 'INSIDE' : 'NO_GEOFENCE'
     );
+    const lowestAssuranceLevel = evidencePhotos.length === 0 ? null : evidencePhotos.reduce<AssuranceLevel>((lowest, photo) => {
+      const current = photo.assuranceLevel || 'L0';
+      return ASSURANCE_SEVERITY[current] < ASSURANCE_SEVERITY[lowest] ? current : lowest;
+    }, 'L4');
     const organization = organizationById.get(project.organizationId);
     return [project.projectId, {
       projectId: project.projectId,
@@ -358,7 +416,8 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
       listingVerifications: listingVerificationEvidence,
       disbursementEvidence,
       evidencePhotos,
-      highestDeviationLevel
+      highestDeviationLevel,
+      lowestAssuranceLevel: EVIDENCE_ASSURANCE_POLICY.shadowMode ? null : lowestAssuranceLevel
     } satisfies ExecutiveActiveProjectDetail];
   }));
 }
@@ -519,7 +578,11 @@ function mapChallengeEvidence(
       geofence,
       isLowAccuracyOverride: photo.isLowAccuracyOverride,
       lowAccuracyReason: photo.lowAccuracyReason,
-      capturedAt: photo.capturedAt
+      capturedAt: photo.capturedAt,
+      positioningSource: photo.positioningSource,
+      fieldSessionId: photo.fieldSessionId,
+      constraintBundle: photo.constraintBundle,
+      clockSkewSeconds: photo.clockSkewSeconds
     }))
   };
 }
@@ -544,7 +607,11 @@ function mapVerificationEvidence(
       geofence,
       isLowAccuracyOverride: photo.isLowAccuracyOverride,
       lowAccuracyReason: photo.lowAccuracyReason,
-      capturedAt: photo.capturedAt
+      capturedAt: photo.capturedAt,
+      positioningSource: photo.positioningSource,
+      fieldSessionId: photo.fieldSessionId,
+      constraintBundle: photo.constraintBundle,
+      clockSkewSeconds: photo.clockSkewSeconds
     }))
   };
 }

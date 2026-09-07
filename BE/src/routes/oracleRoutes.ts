@@ -16,7 +16,7 @@ export function createOracleRoutes(): Router {
 
   const authMiddleware = createAuthenticationMiddleware();
   const orgMiddleware = createRoleAuthorizationMiddleware(['organizations']);
-  const orgOrAdminMiddleware = createRoleAuthorizationMiddleware(['organizations', 'admin', 'regulatory']);
+  const geofenceReadRoleMiddleware = createRoleAuthorizationMiddleware(['organizations', 'auditor', 'admin', 'regulatory']);
 
   // Chỉ còn geofence vì xác minh/ghi đè GPS đã ngừng sử dụng từ 2026-08-27.
   const geofenceReadRateLimit = createRateLimitMiddleware(120, 60 * 1000, { bucketName: 'oracle:geofence-read' });
@@ -26,7 +26,7 @@ export function createOracleRoutes(): Router {
   router.get(
     '/geofence/:projectId',
     authMiddleware,
-    orgOrAdminMiddleware,
+    geofenceReadRoleMiddleware,
     geofenceReadRateLimit,
     handleGetGeofence
   );

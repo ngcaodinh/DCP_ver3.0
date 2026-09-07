@@ -108,6 +108,7 @@ export async function processOracleVerificationJob(
  * Lắng nghe event evidence.uploaded để tự động enqueue job khi có ảnh mới.
  * Chỉ gọi khi RUN_WORKERS !== 'false' (từ server.ts).
  */
+/** ⚠️ NGỪNG SỬ DỤNG từ 2026-09-03; không gọi trong server startup, giữ worker để audit dữ liệu cũ. */
 export function startOracleWorker(): void {
   const queue = getOracleQueue();
   if (!queue) {

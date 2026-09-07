@@ -6,6 +6,7 @@ export interface ImageExifMetadata {
 }
 
 /** Đọc EXIF theo hướng best-effort; ảnh thiếu metadata vẫn là dữ liệu hợp lệ. */
+/** ⚠️ NGỪNG SỬ DỤNG từ 2026-09-03 cho quyết định vị trí; chỉ giữ để đọc dữ liệu lịch sử, xem ADR-2026-09-03-evidence-assurance-levels. */
 export function readImageExifMetadata(buffer: Buffer): ImageExifMetadata {
   try {
     const tags = createExifParser(buffer).parse().tags;

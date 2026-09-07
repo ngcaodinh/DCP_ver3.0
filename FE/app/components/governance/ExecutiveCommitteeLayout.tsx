@@ -11,6 +11,7 @@ import { ActiveProjectsPanel } from './ActiveProjectsPanel';
 import { PendingPublicationProjectsPanel } from './PendingPublicationProjectsPanel';
 import { ChairActionsPanel } from './ChairActionsPanel';
 import { DisbursementVotingPanel } from './DisbursementVotingPanel';
+import { FeedbackModerationVotingPanel } from './FeedbackModerationVotingPanel';
 import { ExecutiveCommitteeNavigation, type ExecutiveCommitteeTab, type ExecutiveViewerRole } from './ExecutiveCommitteeNavigation';
 
 /** Bố cục chung cho hai cổng Ủy ban, guard role tại client để tránh flash dữ liệu sang sai vai. */
@@ -166,6 +167,7 @@ export function ExecutiveCommitteeLayout(props: { viewerRole: ExecutiveViewerRol
           {activeTab === 'PENDING_PUBLICATION' ? <PendingPublicationProjectsPanel /> : null}
           {activeTab === 'DISBURSEMENT' ? <DisbursementVotingPanel /> : null}
           {activeTab === 'PROJECT_VERDICT' ? <ExecutivePortalClient /> : null}
+          {activeTab === 'FEEDBACK_MODERATION' ? <FeedbackModerationVotingPanel /> : null}
         </div>
       </div>
     </div>

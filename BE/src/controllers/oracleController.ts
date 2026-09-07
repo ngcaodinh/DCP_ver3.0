@@ -108,6 +108,7 @@ const voteOverrideBodySchema = z.object({
  *   - projectId: string
  *   - evidenceCid: string (IPFS CID của ảnh đã upload)
  */
+/** ⚠️ NGỪNG SỬ DỤNG từ 2026-09-03; route legacy không được mount, giữ handler để đọc lịch sử và tương thích test. */
 export async function handleVerifyImage(
   request: AuthenticatedRequest,
   response: Response
@@ -190,6 +191,7 @@ export async function handleVerifyImage(
  *   - projectId: string
  *   - evidenceCids: JSON array string (["cid1", "cid2", ...], độ dài = số ảnh)
  */
+/** ⚠️ NGỪNG SỬ DỤNG từ 2026-09-03; batch EXIF legacy không được mount cho evidence mới. */
 export async function handleVerifyImageBatch(
   request: AuthenticatedRequest,
   response: Response

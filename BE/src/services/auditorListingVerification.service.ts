@@ -4,7 +4,8 @@ import { findChallengeByProjectRoundAndUser } from '../repositories/projectChall
 import { findProjectById } from '../repositories/projectRepository';
 import { ApplicationError } from '../utils/applicationError';
 import { runMongoTransaction } from '../utils/mongoTransaction';
-import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, releaseCapturedEvidencePhotoReservations, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { enqueueEvidencePostHocLocalization } from './evidencePostHocLocalization.service';
 
 interface MongoDuplicateKeyError { code?: number; keyPattern?: Record<string, unknown>; keyValue?: Record<string, unknown>; }
 
@@ -28,7 +29,7 @@ export async function submitAuditorListingVerification(
   let evidencePhotos: StoredEvidencePhoto[] = [];
   try {
     evidencePhotos = await processCapturedEvidencePhotos({
-      photos: payload.photos, module: 'LISTING_VERIFICATION', ownerUserId: auditorUserId,
+      photos: payload.photos, module: 'LISTING_VERIFICATION', ownerUserId: auditorUserId, projectId: project.projectId,
       clientSubmittedAt: payload.clientSubmittedAt, serverReceivedAt
     });
     const photos: AuditorListingVerificationPhoto[] = evidencePhotos.map(({ lowAccuracyOverride, ...photo }) => ({ ...photo, isLowAccuracyOverride: lowAccuracyOverride }));
@@ -43,8 +44,10 @@ export async function submitAuditorListingVerification(
       })), session);
       return created;
     });
+    void enqueueEvidencePostHocLocalization({ photos: evidencePhotos, module: 'LISTING_VERIFICATION', refId: verification.verificationId, projectId: project.projectId });
     return { verificationId: verification.verificationId, projectStatus: project.status };
   } catch (error) {
+    await releaseCapturedEvidencePhotoReservations(evidencePhotos, auditorUserId);
     await cleanupCapturedEvidencePhotos(evidencePhotos);
     const duplicate = error as MongoDuplicateKeyError;
     if (duplicate.code === 11000 && (duplicate.keyPattern?.contentSha256 || duplicate.keyValue?.contentSha256)) {

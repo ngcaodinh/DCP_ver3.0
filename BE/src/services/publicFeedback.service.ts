@@ -26,6 +26,7 @@ export interface PublicFeedbackItem {
   comment: string;
   submittedAt: Date;
   location?: string;
+  source: 'batch' | 'public';
 }
 
 export interface PaginationResult {
@@ -45,9 +46,21 @@ export interface PublicFeedbackListResult {
 /**
  * Interface cho phản hồi stats.
  */
-export interface PublicFeedbackStatsResult {
+export interface PublicFeedbackStatsGroup {
   avgRating: number | null;
   totalCount: number;
+  distribution: Record<string, number>;
+}
+
+/** Thống kê public được tách theo nguồn để không đánh đồng feedback tự gửi với báo cáo tổ chức. */
+export interface PublicFeedbackStatsResult {
+  beneficiarySubmitted: PublicFeedbackStatsGroup;
+  organizationReported: PublicFeedbackStatsGroup;
+  /** @deprecated Giữ tương thích cho client cũ; phản ánh riêng nhóm beneficiarySubmitted. */
+  avgRating: number | null;
+  /** @deprecated Giữ tương thích cho client cũ; phản ánh riêng nhóm beneficiarySubmitted. */
+  totalCount: number;
+  /** @deprecated Giữ tương thích cho client cũ; phản ánh riêng nhóm beneficiarySubmitted. */
   distribution: Record<string, number>;
 }
 
@@ -57,6 +70,49 @@ export interface PublicFeedbackStatsResult {
 const statsCache = createInMemoryCache<PublicFeedbackStatsResult>();
 const statsInFlight = new Map<string, Promise<PublicFeedbackStatsResult>>();
 const statsCacheGenerations = new Map<string, number>();
+
+/** Tạo nhóm thống kê rỗng có đủ phân phối rating để UI không cần suy đoán dữ liệu thiếu. */
+function createEmptyStatsGroup(): PublicFeedbackStatsGroup {
+  return {
+    avgRating: null,
+    totalCount: 0,
+    distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 }
+  };
+}
+
+/** Chuyển aggregate theo một nguồn thành cấu trúc public an toàn cho API. */
+function mapStatsGroup(
+  totalCount: number,
+  ratingTotal: number,
+  ratingCounts: Record<string, number>
+): PublicFeedbackStatsGroup {
+  if (totalCount === 0) return createEmptyStatsGroup();
+
+  return {
+    avgRating: Math.round((ratingTotal / totalCount) * 100) / 100,
+    totalCount,
+    distribution: {
+      '1': ratingCounts.rating1,
+      '2': ratingCounts.rating2,
+      '3': ratingCounts.rating3,
+      '4': ratingCounts.rating4,
+      '5': ratingCounts.rating5
+    }
+  };
+}
+
+/** Dựng điều kiện chỉ cho phép feedback được phép công khai đi vào danh sách và thống kê. */
+function buildPublishedFeedbackFilter(projectId: string): Record<string, unknown> {
+  return {
+    projectId,
+    isFlagged: false,
+    deletedAt: null,
+    $or: [
+      { source: 'public' },
+      { source: 'batch', batchVerificationStatus: 'verified' }
+    ]
+  };
+}
 
 /** Xóa cache thống kê trong bộ nhớ tiến trình sau khi project có feedback mới. */
 export function invalidatePublicFeedbackStatsCache(projectId: string): void {
@@ -82,23 +138,17 @@ export async function getPublicFeedbackList(
 ): Promise<PublicFeedbackListResult> {
   const skip = (page - 1) * limit;
 
-  // Chỉ truy vấn các feedback không bị gắn cờ.
+  const publishedFeedbackFilter = buildPublishedFeedbackFilter(projectId);
+
+  // Chỉ truy vấn các feedback không bị gắn cờ và đã đủ điều kiện công khai.
   const [feedbacks, totalItems] = await Promise.all([
-    BeneficiaryFeedbackModel.find({
-      projectId,
-      isFlagged: false,
-      deletedAt: null
-    })
-      .select('-_id feedbackId projectId rating comment submittedAt location')
+    BeneficiaryFeedbackModel.find(publishedFeedbackFilter)
+      .select('-_id feedbackId projectId rating comment submittedAt location source')
       .sort({ submittedAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean(),
-    BeneficiaryFeedbackModel.countDocuments({
-      projectId,
-      isFlagged: false,
-      deletedAt: null
-    })
+    BeneficiaryFeedbackModel.countDocuments(publishedFeedbackFilter)
   ]);
 
   const totalPages = Math.ceil(totalItems / limit);
@@ -118,32 +168,45 @@ export async function getPublicFeedbackList(
 
 /** Tổng hợp stats từ MongoDB; tách riêng để các request đồng thời dùng chung một promise. */
 async function loadPublicFeedbackStats(projectId: string): Promise<PublicFeedbackStatsResult> {
-  // Tổng hợp thống kê trực tiếp từ MongoDB khi cache không có dữ liệu.
+  // Tổng hợp hai nguồn trong cùng một lượt quét để số liệu luôn đồng nhất tại thời điểm đọc.
   const statsResult = await BeneficiaryFeedbackModel.aggregate([
     {
       $match: {
         projectId,
         isFlagged: false,
-        deletedAt: null
+        deletedAt: null,
+        $or: [
+          { source: 'public' },
+          { source: 'batch', batchVerificationStatus: 'verified' }
+        ]
       }
     },
     {
       $group: {
         _id: null,
-        totalCount: { $sum: 1 },
-        avgRating: { $avg: '$rating' },
-        rating1: { $sum: { $cond: [{ $eq: ['$rating', 1] }, 1, 0] } },
-        rating2: { $sum: { $cond: [{ $eq: ['$rating', 2] }, 1, 0] } },
-        rating3: { $sum: { $cond: [{ $eq: ['$rating', 3] }, 1, 0] } },
-        rating4: { $sum: { $cond: [{ $eq: ['$rating', 4] }, 1, 0] } },
-        rating5: { $sum: { $cond: [{ $eq: ['$rating', 5] }, 1, 0] } }
+        beneficiarySubmittedTotalCount: { $sum: { $cond: [{ $eq: ['$source', 'public'] }, 1, 0] } },
+        beneficiarySubmittedRatingTotal: { $sum: { $cond: [{ $eq: ['$source', 'public'] }, '$rating', 0] } },
+        beneficiarySubmittedRating1: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'public'] }, { $eq: ['$rating', 1] }] }, 1, 0] } },
+        beneficiarySubmittedRating2: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'public'] }, { $eq: ['$rating', 2] }] }, 1, 0] } },
+        beneficiarySubmittedRating3: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'public'] }, { $eq: ['$rating', 3] }] }, 1, 0] } },
+        beneficiarySubmittedRating4: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'public'] }, { $eq: ['$rating', 4] }] }, 1, 0] } },
+        beneficiarySubmittedRating5: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'public'] }, { $eq: ['$rating', 5] }] }, 1, 0] } },
+        organizationReportedTotalCount: { $sum: { $cond: [{ $eq: ['$source', 'batch'] }, 1, 0] } },
+        organizationReportedRatingTotal: { $sum: { $cond: [{ $eq: ['$source', 'batch'] }, '$rating', 0] } },
+        organizationReportedRating1: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'batch'] }, { $eq: ['$rating', 1] }] }, 1, 0] } },
+        organizationReportedRating2: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'batch'] }, { $eq: ['$rating', 2] }] }, 1, 0] } },
+        organizationReportedRating3: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'batch'] }, { $eq: ['$rating', 3] }] }, 1, 0] } },
+        organizationReportedRating4: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'batch'] }, { $eq: ['$rating', 4] }] }, 1, 0] } },
+        organizationReportedRating5: { $sum: { $cond: [{ $and: [{ $eq: ['$source', 'batch'] }, { $eq: ['$rating', 5] }] }, 1, 0] } }
       }
     }
   ]);
 
   if (statsResult.length === 0) {
-    // Không có feedback nào - trả về giá trị zero.
+    // Không có feedback nào - trả về cả hai nhóm rỗng.
     return {
+      beneficiarySubmitted: createEmptyStatsGroup(),
+      organizationReported: createEmptyStatsGroup(),
       avgRating: null,
       totalCount: 0,
       distribution: {}
@@ -151,18 +214,36 @@ async function loadPublicFeedbackStats(projectId: string): Promise<PublicFeedbac
   }
 
   const stats = statsResult[0];
-  // stats.totalCount luôn >= 1 vì $group đã aggregate non-empty buckets, nhưng defensive check vẫn an toàn.
-  const roundedAverage = Math.round(stats.avgRating * 100) / 100;
-  return {
-    avgRating: roundedAverage,
-    totalCount: stats.totalCount,
-    distribution: {
-      '1': stats.rating1,
-      '2': stats.rating2,
-      '3': stats.rating3,
-      '4': stats.rating4,
-      '5': stats.rating5
+  const beneficiarySubmitted = mapStatsGroup(
+    stats.beneficiarySubmittedTotalCount ?? stats.totalCount,
+    stats.beneficiarySubmittedRatingTotal ?? (stats.avgRating * stats.totalCount),
+    {
+      rating1: stats.beneficiarySubmittedRating1 ?? stats.rating1,
+      rating2: stats.beneficiarySubmittedRating2 ?? stats.rating2,
+      rating3: stats.beneficiarySubmittedRating3 ?? stats.rating3,
+      rating4: stats.beneficiarySubmittedRating4 ?? stats.rating4,
+      rating5: stats.beneficiarySubmittedRating5 ?? stats.rating5
     }
+  );
+  const organizationReported = mapStatsGroup(
+    stats.organizationReportedTotalCount ?? 0,
+    stats.organizationReportedRatingTotal ?? 0,
+    {
+      rating1: stats.organizationReportedRating1 ?? 0,
+      rating2: stats.organizationReportedRating2 ?? 0,
+      rating3: stats.organizationReportedRating3 ?? 0,
+      rating4: stats.organizationReportedRating4 ?? 0,
+      rating5: stats.organizationReportedRating5 ?? 0
+    }
+  );
+
+  return {
+    beneficiarySubmitted,
+    organizationReported,
+    // Client F3 cũ vẫn nhận riêng nguồn beneficiary, tuyệt đối không gộp batch vào số chính thức.
+    avgRating: beneficiarySubmitted.avgRating,
+    totalCount: beneficiarySubmitted.totalCount,
+    distribution: beneficiarySubmitted.distribution
   };
 }
 

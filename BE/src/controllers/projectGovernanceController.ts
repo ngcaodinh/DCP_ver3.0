@@ -415,12 +415,16 @@ export async function handleGetExecutiveCaseDetail(request: AuthenticatedRequest
         const evidence = buildExecutiveEvidencePhoto({
           cid: photo.cid,
           source: 'PROJECT_CHALLENGE',
-          gps: { lat: photo.gps.latitude, lng: photo.gps.longitude },
+          gps: photo.gps ? { lat: photo.gps.latitude, lng: photo.gps.longitude } : null,
           accuracyMeters: photo.accuracyMeters,
           geofence,
           isLowAccuracyOverride: photo.isLowAccuracyOverride,
           lowAccuracyReason: photo.lowAccuracyReason,
-          capturedAt: photo.capturedAt
+          capturedAt: photo.capturedAt,
+          positioningSource: photo.positioningSource,
+          fieldSessionId: photo.fieldSessionId,
+          constraintBundle: photo.constraintBundle,
+          clockSkewSeconds: photo.clockSkewSeconds
         });
         // ChallengeEvidenceGallery dùng tên latitude/longitude từ model lịch sử; chỉ chuyển shape tại boundary.
         return { ...evidence, gps: evidence.gps ? { latitude: evidence.gps.lat, longitude: evidence.gps.lng } : null };

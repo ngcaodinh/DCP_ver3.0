@@ -1,7 +1,10 @@
 import {
   findSoftDeletedFeedbackForPurge,
+  findSoftDeletedFeedbackSnapshotPayloadsForPurge,
   hardDeleteBeneficiaryFeedbackByIds
 } from '../models/beneficiaryFeedbackModel';
+import { createFeedbackPurgeSnapshot, deleteExpiredFeedbackPurgeSnapshots } from '../models/feedbackPurgeSnapshotModel';
+import { encryptFeedbackPurgeSnapshot } from './feedbackPurgeSnapshotCrypto.service';
 import { feedbackHardPurgedTotal } from '../config/metricsRegistry';
 import { invalidatePublicFeedbackStatsCache } from './publicFeedback.service';
 import { FEEDBACK_SOFT_DELETE_RETENTION_DAYS } from './feedbackRetention.constants';
@@ -25,6 +28,13 @@ export interface PurgeSoftDeletedFeedbackResult {
   hasMore: boolean;
   oldestDeletedAt: Date | null;
   affectedProjectIds: string[];
+}
+
+/** Tính ngày hết hạn theo năm lịch để chính sách giữ một năm không bị lệch bởi năm nhuận. */
+function getSnapshotExpiryDate(purgedAt: Date): Date {
+  const expiresAt = new Date(purgedAt);
+  expiresAt.setFullYear(expiresAt.getFullYear() + 1);
+  return expiresAt;
 }
 
 /** Purge feedback quá hạn theo lô, giới hạn thời gian và re-check cutoff ở lệnh xoá cứng. */
@@ -62,8 +72,19 @@ export async function purgeSoftDeletedFeedback(
     result.scanned += records.length;
     result.oldestDeletedAt = records[0].deletedAt ?? result.oldestDeletedAt;
     records.forEach(record => affectedProjectIdSet.add(record.projectId));
-    const purgedCount = await hardDeleteBeneficiaryFeedbackByIds(
+    const snapshotPayloads = await findSoftDeletedFeedbackSnapshotPayloadsForPurge(
       records.map(record => record.feedbackId),
+      cutoff
+    );
+    await Promise.all(snapshotPayloads.map(payload => createFeedbackPurgeSnapshot({
+      feedbackId: payload.feedbackId,
+      encryptedPayload: encryptFeedbackPurgeSnapshot(payload),
+      purgedAt: now,
+      expiresAt: getSnapshotExpiryDate(now),
+      retentionHoldReason: null
+    })));
+    const purgedCount = await hardDeleteBeneficiaryFeedbackByIds(
+      snapshotPayloads.map(payload => payload.feedbackId),
       cutoff
     );
     result.purged += purgedCount;
@@ -77,6 +98,11 @@ export async function purgeSoftDeletedFeedback(
   result.affectedProjectIds.forEach(projectId => invalidatePublicFeedbackStatsCache(projectId));
   if (!result.hasMore) result.oldestDeletedAt = null;
   return result;
+}
+
+/** Xoá vĩnh viễn snapshot đã quá một năm khi không có lệnh giữ từ điều tra hoặc tranh chấp. */
+export async function purgeExpiredFeedbackSnapshots(now: Date = new Date(), limitCount: number = DEFAULT_BATCH_SIZE): Promise<number> {
+  return deleteExpiredFeedbackPurgeSnapshots(now, clamp(limitCount, 1, 5_000));
 }
 
 /** Giới hạn tham số worker để một cấu hình lỗi không tạo batch hoặc thời gian vô hạn. */

@@ -38,7 +38,8 @@ import { findDisbursementCommitteeVoteByRequestId } from '../models/disbursement
 import { recordBlockchainTransaction } from '../utils/blockchainMetrics';
 import { createEvidencePhotoRegistryRecordsFromRepository } from '../repositories/evidencePhotoRegistryRepository';
 import { runMongoTransaction } from '../utils/mongoTransaction';
-import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, releaseCapturedEvidencePhotoReservations, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { enqueueEvidencePostHocLocalization } from './evidencePostHocLocalization.service';
 import {
   createDisbursementCreationIntent,
   findDisbursementCreationIntentById,
@@ -1605,6 +1606,7 @@ export async function createDisbursementRequest(
       photos: payload.evidencePhotos,
       module: 'DISBURSEMENT',
       ownerUserId: effectiveUser.id,
+      projectId: project.projectId,
       clientSubmittedAt: payload.clientSubmittedAt,
       serverReceivedAt
     });
@@ -1665,7 +1667,10 @@ export async function createDisbursementRequest(
 
     requestCreatedEventData = parseRequestCreatedEvent(receipt.logs);
   } catch (error) {
-    if (!transactionBroadcasted) await cleanupCapturedEvidencePhotos(evidencePhotos);
+    if (!transactionBroadcasted) {
+      await releaseCapturedEvidencePhotoReservations(evidencePhotos, effectiveUser.id);
+      await cleanupCapturedEvidencePhotos(evidencePhotos);
+    }
     if (creationIntent) {
       await markDisbursementCreationIntentError(creationIntent.intentId, error instanceof Error ? error.message : String(error));
     }
@@ -1691,6 +1696,7 @@ export async function createDisbursementRequest(
     const latestIntent = await findDisbursementCreationIntentById(creationIntent.intentId) || creationIntent;
     const createdRecord = await materializeDisbursementCreationIntent(latestIntent, requestCreatedEventData);
     logger.info(`Đã tạo disbursement record. requestId=${createdRecord.requestId} onChainRequestId=${createdRecord.onChainRequestId}`);
+    void enqueueEvidencePostHocLocalization({ photos: evidencePhotos, module: 'DISBURSEMENT', refId: createdRecord.requestId, projectId: project.projectId });
     return mapDisbursementRecordToResult(createdRecord);
   } catch (error) {
     await markDisbursementCreationIntentError(creationIntent.intentId, error instanceof Error ? error.message : String(error));

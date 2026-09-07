@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   findDisbursementsByProjectId: vi.fn(),
   findUserWalletAddressById: vi.fn(),
   findDonationsByProjectId: vi.fn(),
-  countBeneficiariesByProjectId: vi.fn(),
   countConfirmedImpactSbtByProjectId: vi.fn(),
   createSbtMintRequest: vi.fn()
 }));
@@ -30,7 +29,6 @@ vi.mock('../../models/disbursementModel', () => ({
 }));
 vi.mock('../../models/authModel', () => ({ findUserWalletAddressById: mocks.findUserWalletAddressById }));
 vi.mock('../../models/donationModel', () => ({ findDonationsByProjectId: mocks.findDonationsByProjectId }));
-vi.mock('../../models/beneficiaryFeedbackModel', () => ({ countBeneficiariesByProjectId: mocks.countBeneficiariesByProjectId }));
 vi.mock('../../models/impactSbtMetadataModel', () => ({ countConfirmedImpactSbtByProjectId: mocks.countConfirmedImpactSbtByProjectId }));
 vi.mock('../../services/sbtMintService', () => ({ createSbtMintRequest: mocks.createSbtMintRequest }));
 
@@ -80,12 +78,11 @@ describe('sbt-trigger.service', () => {
     mocks.findDisbursementsByProjectId.mockResolvedValue([]);
     mocks.findDonationsByProjectId.mockResolvedValue([]);
     mocks.findUserWalletAddressById.mockResolvedValue(null);
-    mocks.countBeneficiariesByProjectId.mockResolvedValue(2);
     mocks.countConfirmedImpactSbtByProjectId.mockResolvedValue(3);
     mocks.consumeOracleTriggerNonce.mockResolvedValue(true);
   });
 
-  it('chỉ resolve mint input từ verification và nguồn authoritative', async () => {
+  it('chỉ resolve mint input từ verification và nguồn beneficiary authoritative', async () => {
     const input = await resolveSbtMintInputFromVerification(validVerification);
 
     expect(input).toEqual(expect.objectContaining({
@@ -94,10 +91,16 @@ describe('sbt-trigger.service', () => {
       organizationId: 'org-1',
       beneficiaryAddress,
       milestone: 4,
-      beneficiaryCount: 2,
+      beneficiaryCount: 1,
       gpsCoordinates: '10.1,106.2',
       tokenUri: 'ipfs://QmEvidence'
     }));
+  });
+
+  it('không dùng số lượng feedback làm fallback beneficiary count', async () => {
+    const input = await resolveSbtMintInputFromVerification(validVerification);
+
+    expect(input.beneficiaryCount).toBe(1);
   });
 
   it('reject verification không VALID hoặc thiếu GPS', async () => {

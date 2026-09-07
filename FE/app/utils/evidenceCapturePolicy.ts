@@ -1,2 +1,2 @@
 /** Bản sao UX của policy BE/src/constants/evidenceCapturePolicy.ts; BE vẫn là nguồn sự thật. */
-export const EVIDENCE_CAPTURE_POLICY = { maxPhotos: 5, maxAccuracyMeters: 100, lowAccuracyDelayMs: 45_000, maxImageBytes: 2 * 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024, maxImageDimension: 1600 } as const;
+export const EVIDENCE_CAPTURE_POLICY = { maxPhotos: 5, maxAccuracyMeters: 100, gnssTargetAccuracyMeters: 30, l2MaxUncertaintyMeters: 150, networkInferredAccuracyMeters: 200, sensorWindowMs: 30_000, lowAccuracyDelayMs: 45_000, maxImageBytes: 2 * 1024 * 1024, maxTotalBytes: 8 * 1024 * 1024, maxImageDimension: 1600 } as const;

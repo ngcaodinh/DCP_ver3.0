@@ -6,7 +6,6 @@ import { consumeOracleTriggerNonce } from '../models/oracleTriggerNonceModel';
 import { findDisbursementByRequestId, findDisbursementsByProjectId } from '../models/disbursementModel';
 import { findUserWalletAddressById } from '../models/authModel';
 import { findDonationsByProjectId } from '../models/donationModel';
-import { countBeneficiariesByProjectId } from '../models/beneficiaryFeedbackModel';
 import { createSbtMintRequest, type CreateSbtMintRequestInput } from '../services/sbtMintService';
 import { countConfirmedImpactSbtByProjectId } from '../models/impactSbtMetadataModel';
 import { ethers } from 'ethers';
@@ -85,13 +84,12 @@ export async function resolveSbtMintInputFromVerification(
     throw new ApplicationError('Verification VALID thiếu GPS snapshot authoritative.', 422, 'VERIFICATION_DATA_INCOMPLETE');
   }
 
-  const [linkedDisbursement, disbursements, donations, beneficiaryCount, confirmedSbtCount] = await Promise.all([
+  const [linkedDisbursement, disbursements, donations, confirmedSbtCount] = await Promise.all([
     verification.disbursementRequestId
       ? findDisbursementByRequestId(verification.disbursementRequestId)
       : Promise.resolve(null),
     findDisbursementsByProjectId(verification.projectId, 1000),
     findDonationsByProjectId(verification.projectId, 1000),
-    countBeneficiariesByProjectId(verification.projectId),
     countConfirmedImpactSbtByProjectId(verification.projectId)
   ]);
 
@@ -115,7 +113,7 @@ export async function resolveSbtMintInputFromVerification(
   const distinctDonors = new Set(donations.map(record => record.donorAddress.toLowerCase())).size;
   const resolvedBeneficiaryCount = Math.max(
     1,
-    distinctDisbursementBeneficiaries || distinctDonors || beneficiaryCount
+    distinctDisbursementBeneficiaries || distinctDonors
   );
 
   return {

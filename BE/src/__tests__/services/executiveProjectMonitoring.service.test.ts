@@ -21,7 +21,10 @@ const mocks = vi.hoisted(() => ({
   findProjectsByStatusCursorFromRepository: vi.fn(),
   isPointInsidePolygon: vi.fn(),
   distanceFromPointToPolygonMeters: vi.fn(),
-  haversineDistance: vi.fn()
+  haversineDistance: vi.fn(),
+  isCircleInsidePolygon: vi.fn(),
+  isEllipseInsidePolygon: vi.fn(),
+  ellipseBoundingRadiusMeters: vi.fn()
 }));
 
 vi.mock('../../models/authModel', () => ({ findUsersByIds: mocks.findUsersByIds }));
@@ -52,7 +55,14 @@ vi.mock('../../models/auditorListingVerificationModel', () => ({
   countListingVerificationsByProjectRounds: mocks.countListingVerificationsByProjectRounds,
   findListingVerificationsByProjectRounds: mocks.findListingVerificationsByProjectRounds
 }));
-vi.mock('../../utils/geoDistance', () => ({ isPointInsidePolygon: mocks.isPointInsidePolygon, distanceFromPointToPolygonMeters: mocks.distanceFromPointToPolygonMeters, haversineDistance: mocks.haversineDistance }));
+vi.mock('../../utils/geoDistance', () => ({
+  isPointInsidePolygon: mocks.isPointInsidePolygon,
+  distanceFromPointToPolygonMeters: mocks.distanceFromPointToPolygonMeters,
+  haversineDistance: mocks.haversineDistance,
+  isCircleInsidePolygon: mocks.isCircleInsidePolygon,
+  isEllipseInsidePolygon: mocks.isEllipseInsidePolygon,
+  ellipseBoundingRadiusMeters: mocks.ellipseBoundingRadiusMeters
+}));
 
 import {
   buildExecutiveEvidencePhoto,
@@ -98,6 +108,9 @@ describe('getExecutiveActiveProjectDetails', () => {
       .mockReturnValueOnce(800)
       .mockReturnValueOnce(10);
     mocks.haversineDistance.mockReturnValue(25);
+    mocks.isCircleInsidePolygon.mockReturnValue(false);
+    mocks.isEllipseInsidePolygon.mockReturnValue(false);
+    mocks.ellipseBoundingRadiusMeters.mockReturnValue(0);
   });
 
   it('giữ toàn bộ ảnh từ nhiều biên bản và không che mức sai lệch CRITICAL', async () => {

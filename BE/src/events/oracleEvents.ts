@@ -1,5 +1,7 @@
 import { EventEmitter } from 'events';
 
+/** ⚠️ NGỪNG SỬ DỤNG từ 2026-09-03 cho evidence mới; chỉ giữ event legacy để replay/audit, xem ADR-2026-09-03-evidence-assurance-levels. */
+
 /**
  * EventEmitter cho sự kiện Oracle AI (EXIF GPS verification).
  * Pattern giống webhookEvents: bridge tạm thời giữa oracle service và các listener.

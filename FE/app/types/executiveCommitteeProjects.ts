@@ -9,7 +9,7 @@ export type ExecutiveEvidencePhoto = {
   cid: string;
   source: ExecutiveEvidenceSource;
   gps: { lat: number; lng: number } | null;
-  accuracyMeters: number;
+  accuracyMeters: number | null;
   distanceMeters: number | null;
   distanceToProjectCenterMeters: number | null;
   isInsideGeofence: boolean | null;
@@ -17,6 +17,9 @@ export type ExecutiveEvidencePhoto = {
   isLowAccuracyOverride: boolean;
   lowAccuracyReason: string | null;
   capturedAt: string | null;
+  assuranceLevel: 'L0' | 'L1' | 'L2' | 'L3' | 'L4' | null;
+  assuranceConflict: 'CONSTRAINT_CONFLICT' | null;
+  uncertaintyRadiusMeters: number | null;
 };
 
 /** Trạng thái KYC đã redacted cho portal Ủy ban. */

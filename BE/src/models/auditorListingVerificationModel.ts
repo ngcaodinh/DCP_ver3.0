@@ -1,13 +1,28 @@
 import crypto from 'crypto';
 import mongoose, { type ClientSession, Schema } from 'mongoose';
+import type { ConstraintBundle, EvidenceSensorWindowFix, PositioningSource } from '../constants/evidenceCapturePolicy';
+import type { AssuranceConflict, AssuranceLevel } from '../constants/evidenceAssurancePolicy';
+import { evidenceConstraintSchema, evidenceSensorWindowFixSchema } from './evidenceCaptureMetadataSchema';
 
 export interface AuditorListingVerificationPhoto {
   cid: string;
   contentSha256: string;
   fileName: string;
   mimeType: 'image/jpeg';
-  gps: { latitude: number; longitude: number };
-  accuracyMeters: number;
+  gps: { latitude: number; longitude: number } | null;
+  accuracyMeters: number | null;
+  positioningSource?: PositioningSource;
+  fieldSessionId?: string | null;
+  fieldSessionReservationId?: string | null;
+  qrAnchorWindowId?: string | null;
+  constraintBundle?: ConstraintBundle;
+  sensorWindow?: EvidenceSensorWindowFix[];
+  assuranceLevel?: AssuranceLevel | null;
+  assuranceConflict?: AssuranceConflict | null;
+  uncertaintyRadiusMeters?: number | null;
+  geolocationTimestampDeltaMs?: number | null;
+  isClockSkewDegraded?: boolean;
+  isGeolocationTimestampDegraded?: boolean;
   isLowAccuracyOverride: boolean;
   overrideUnlockedAfterMs: number | null;
   lowAccuracyReason: string | null;
@@ -39,7 +54,10 @@ export interface AuditorListingVerificationRecord {
 const gpsSchema = new Schema({ latitude: { type: Number, required: true, min: -90, max: 90 }, longitude: { type: Number, required: true, min: -180, max: 180 } }, { _id: false });
 const verificationPhotoSchema = new Schema<AuditorListingVerificationPhoto>({
   cid: { type: String, required: true }, contentSha256: { type: String, required: true }, fileName: { type: String, required: true }, mimeType: { type: String, enum: ['image/jpeg'], required: true },
-  gps: { type: gpsSchema, required: true }, accuracyMeters: { type: Number, required: true, min: 0 }, isLowAccuracyOverride: { type: Boolean, required: true },
+  gps: { type: gpsSchema, default: null }, accuracyMeters: { type: Number, default: null, min: 0 }, positioningSource: { type: String, enum: ['GNSS', 'FUSED_UNKNOWN', 'NETWORK_INFERRED', 'NONE'], default: 'FUSED_UNKNOWN' },
+  fieldSessionId: { type: String, default: null }, fieldSessionReservationId: { type: String, default: null }, qrAnchorWindowId: { type: String, default: null }, constraintBundle: { type: [evidenceConstraintSchema], default: [] }, sensorWindow: { type: [evidenceSensorWindowFixSchema], default: [] },
+  assuranceLevel: { type: String, enum: ['L0', 'L1', 'L2', 'L3', 'L4'], default: null }, assuranceConflict: { type: String, enum: ['CONSTRAINT_CONFLICT'], default: null }, uncertaintyRadiusMeters: { type: Number, default: null, min: 0 }, geolocationTimestampDeltaMs: { type: Number, default: null, min: 0 }, isClockSkewDegraded: { type: Boolean, default: false }, isGeolocationTimestampDegraded: { type: Boolean, default: false },
+  isLowAccuracyOverride: { type: Boolean, required: true },
   overrideUnlockedAfterMs: { type: Number, default: null }, lowAccuracyReason: { type: String, default: null }, capturedAt: { type: Date, required: true },
   capturedAtClient: { type: Date, required: true }, geolocationTimestamp: { type: String, required: true }, clockSkewSeconds: { type: Number, required: true }
 }, { _id: false, strict: 'throw' });

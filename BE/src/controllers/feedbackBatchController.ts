@@ -155,6 +155,8 @@ export async function batchUploadFeedbackController(
           failed: 0,
           errors: [],
           flaggedCount: 0,
+          pendingVerification: 0,
+          otpDeliveryFailed: 0,
           isDuplicate: true,
           inputType: result.inputType
         }
@@ -171,6 +173,8 @@ export async function batchUploadFeedbackController(
         failed: result.failed,
         errors: result.errors,
         flaggedCount: result.flaggedCount,
+        pendingVerification: result.pendingVerification || 0,
+        otpDeliveryFailed: result.otpDeliveryFailed || 0,
         inputType: result.inputType
       }
     );

@@ -31,6 +31,7 @@ import { createProjectGovernanceRoutes } from './routes/projectGovernanceRoutes'
 import { createGovernanceSeatRoutes } from './routes/governanceSeatRoutes';
 import { createAuditorOnboardingRoutes } from './routes/auditorOnboardingRoutes';
 import { createSyntheticE2eRoutes } from './routes/syntheticE2eRoutes';
+import { createFieldSessionRoutes } from './routes/fieldSessionRoutes';
 import { validateGuestJwtConfig } from './config/guestJsonWebToken';
 import { applySeoAndCacheHeaders } from './middleware/seoCacheMiddleware';
 import { API_GUEST_PREFIX } from './config/apiPrefixes';
@@ -177,6 +178,7 @@ function registerRoutes(): void {
   application.use(createMetricsRoutes());
   application.use('/api/deposit', createDepositRoutes());
   application.use('/api/auditor-onboarding', createAuditorOnboardingRoutes());
+  application.use('/api/field-sessions', createFieldSessionRoutes());
   application.use('/projects', createProjectRoutes());
   // Dùng cùng một router cho URL legacy và URL /api mà Next.js rewrite từ frontend.
   // Giữ /donations để không phá các client hiện hữu, đồng thời bảo đảm link verify/PDF same-origin hoạt động.
@@ -201,9 +203,9 @@ function registerRoutes(): void {
   application.use('/api/feedback', createPublicFeedbackRoutes());
   application.use('/api/foundation-kyc', createFoundationKycRoutes());
   application.use('/api/tiles', createTileProxyRoutes()); // [A-NEW3 fix] Tile proxy để tránh lộ GPS ra third-party
-  application.use('/api/test/synthetic-e2e', createSyntheticE2eRoutes());
   application.use('/api/location-search', createLocationSearchRoutes());
   application.use('/api/trust-score', createTrustScoreRoutes());
+  application.use('/api/test/synthetic-e2e', createSyntheticE2eRoutes());
   application.use(API_GUEST_PREFIX, createGuestRoutes());
 }
 

@@ -42,6 +42,16 @@ describe('feedbackBatchValidator', () => {
       expect(result.isValid).toBe(true);
     });
 
+    it('cho phép beneficiaryPhone optional để dòng không có số luôn ở luồng chưa xác thực', () => {
+      const result = validateFeedbackRow({
+        projectId: 'proj123', beneficiaryName: 'Nguyen Van A', rating: 4, comment: 'Good',
+        submittedAt: '2024-01-15T10:00:00Z', beneficiaryPhone: '0901234567'
+      }, 1);
+
+      expect(result.isValid).toBe(true);
+      expect(result.data?.beneficiaryPhone).toBe('0901234567');
+    });
+
     it('nên reject row thiếu projectId', () => {
       const invalidRow = {
         beneficiaryName: 'Nguyen Van A',

@@ -16,6 +16,11 @@ import {
 import IpfsEvidencePreviewCard from '../../components/common/IpfsEvidencePreviewCard';
 import { GeofenceMapLazy } from '../../components/oracle/GeofenceMapLazy';
 import ProjectImpactNftSection from '../../components/impactSbt/ProjectImpactNftSection';
+import PublicFeedbackSection, {
+  type PublicFeedbackListItem,
+  type PublicFeedbackPagination
+} from '../../components/feedback/PublicFeedbackSection';
+import type { FeedbackStatsSummaryData } from '../../components/feedback/FeedbackStatsSummary';
 import { buildIpfsGatewayUrl, getIpfsContentType, resolveIpfsPreviewKind } from '../../utils/ipfs';
 import {
   MIN_AMOUNT_PER_DONATION,
@@ -97,6 +102,12 @@ interface DonationHistoryItem {
   amount: number;
   timestamp: string;
   isAnonymous: boolean;
+}
+
+/** Phản hồi API public feedback dùng cho danh sách donor với phân trang. */
+interface PublicFeedbackListResult {
+  feedbacks: PublicFeedbackListItem[];
+  pagination: PublicFeedbackPagination;
 }
 
 /** Payload số dư token từ endpoint deposit, tương thích response phẳng và response có envelope. */
@@ -407,12 +418,16 @@ function EvidenceSection({ project }: { project: ProjectDetail }) {
         <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {project.evidenceCids.map((evidenceCid, index) => {
             const evidenceFile = project.evidenceFiles?.find(file => file.cid === evidenceCid);
+            const documentTypeLabel = evidenceFile?.mimeType?.startsWith('image/')
+              ? 'Ảnh tổ chức tự tải lên (L0 — chưa xác thực vị trí)'
+              : 'Tài liệu tổ chức tự tải lên';
             return (
               <IpfsEvidencePreviewCard
                 key={evidenceCid}
                 cid={evidenceCid}
                 fileName={evidenceFile?.fileName || `Bằng chứng #${index + 1}`}
                 mimeType={evidenceFile?.mimeType}
+                documentTypeLabel={documentTypeLabel}
                 compact
               />
             );
@@ -857,6 +872,11 @@ export default function DonationProjectDetailPage() {
   const [bannerCoverUrl, setBannerCoverUrl] = useState('');
   const [isProjectLoading, setIsProjectLoading] = useState(true);
   const [projectError, setProjectError] = useState('');
+  const [publicFeedbackList, setPublicFeedbackList] = useState<PublicFeedbackListItem[]>([]);
+  const [publicFeedbackPagination, setPublicFeedbackPagination] = useState<PublicFeedbackPagination | null>(null);
+  const [publicFeedbackStats, setPublicFeedbackStats] = useState<FeedbackStatsSummaryData | null>(null);
+  const [publicFeedbackPage, setPublicFeedbackPage] = useState(1);
+  const [isPublicFeedbackLoading, setIsPublicFeedbackLoading] = useState(false);
 
   const [donationMode, setDonationMode] = useState<DonationMode>(null);
   const [donationAmountInput, setDonationAmountInput] = useState('');
@@ -1005,9 +1025,46 @@ export default function DonationProjectDetailPage() {
     }
   }, [projectId]);
 
+  /** Tải feedback và thống kê độc lập để lỗi thống kê không làm ẩn danh sách feedback của donor. */
+  const loadPublicFeedback = useCallback(async (page: number): Promise<void> => {
+    if (!projectId) return;
+    setIsPublicFeedbackLoading(true);
+
+    try {
+      const [listResult, statsResult] = await Promise.allSettled([
+        fetchApi<PublicFeedbackListResult>(buildApiUrl(`/api/feedback/public/${encodeURIComponent(projectId)}?page=${page}&limit=5`), {
+          method: 'GET',
+          cache: 'no-store'
+        }),
+        fetchApi<FeedbackStatsSummaryData>(buildApiUrl(`/api/feedback/stats/${encodeURIComponent(projectId)}`), {
+          method: 'GET',
+          cache: 'no-store'
+        })
+      ]);
+      if (listResult.status === 'fulfilled') {
+        setPublicFeedbackList(listResult.value.data.feedbacks);
+        setPublicFeedbackPagination(listResult.value.data.pagination);
+      } else {
+        setPublicFeedbackList([]);
+        setPublicFeedbackPagination(null);
+      }
+      setPublicFeedbackStats(statsResult.status === 'fulfilled' ? statsResult.value.data : null);
+    } catch {
+      setPublicFeedbackList([]);
+      setPublicFeedbackPagination(null);
+      setPublicFeedbackStats(null);
+    } finally {
+      setIsPublicFeedbackLoading(false);
+    }
+  }, [projectId]);
+
   useEffect(() => {
     void loadProjectData();
   }, [loadProjectData]);
+
+  useEffect(() => {
+    void loadPublicFeedback(publicFeedbackPage);
+  }, [loadPublicFeedback, publicFeedbackPage]);
 
   /**
    * Effect đọc URL params PayOS sau khi redirect về từ trang thanh toán.
@@ -1365,6 +1422,13 @@ export default function DonationProjectDetailPage() {
             <ProjectLocationSection project={projectDetail} />
             <ProjectProgressSection project={projectDetail} />
             <ProjectImpactNftSection projectId={projectDetail.projectId} />
+            <PublicFeedbackSection
+              feedbacks={publicFeedbackList}
+              pagination={publicFeedbackPagination}
+              stats={publicFeedbackStats}
+              isLoading={isPublicFeedbackLoading}
+              onPageChange={setPublicFeedbackPage}
+            />
             <EvidenceSection project={projectDetail} />
 
             <Link

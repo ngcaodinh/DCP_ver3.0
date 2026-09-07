@@ -36,6 +36,7 @@ import { startNotificationWorker, stopNotificationWorker } from './workers/notif
 import { startAdminAuditArchiveWorker, stopAdminAuditArchiveWorker } from './workers/adminAuditArchiveWorker';
 import { startAdminActionOutboxWorker, stopAdminActionOutboxWorker } from './workers/adminActionOutboxWorker';
 import { startFeedbackPurgeWorker, stopFeedbackPurgeWorker } from './workers/feedbackPurgeWorker';
+import { startFeedbackModerationCommitteeExpiryWorker, stopFeedbackModerationCommitteeExpiryWorker } from './workers/feedbackModerationCommitteeExpiryWorker';
 import { startEventLoggerWorker, stopEventLoggerWorker } from './workers/event-logger.worker';
 import { startEventRetentionWorker, stopEventRetentionWorker } from './workers/event-retention.worker';
 import { initializeEventSocketBridge, shutdownEventSocketBridge } from './services/eventSocketBridge.service';
@@ -46,6 +47,8 @@ import { reconcileGovernanceAtStartup } from './services/governanceSeatStartup.s
 import { isAddress } from 'ethers';
 import { validateAdminLoginWalletConfiguration } from './config/adminAccess';
 import { startDonationCertificateWorker, stopDonationCertificateWorker } from './workers/donationCertificateWorker';
+import { startEvidencePostHocLocalizationWorker, stopEvidencePostHocLocalizationWorker } from './workers/evidencePostHocLocalizationWorker';
+import { startFieldSessionPhotoReservationRecoveryWorker, stopFieldSessionPhotoReservationRecoveryWorker } from './workers/fieldSessionPhotoReservationRecoveryWorker';
 import { sendDonationCertificateIssuedEmail, sendDonationCertificateRevokedEmail } from './services/donationCertificateEmail.service';
 
 const logger = getLogger();
@@ -137,12 +140,15 @@ function startBackgroundWorkers(): void {
   startAdminAuditArchiveWorker();
   startAdminActionOutboxWorker();
   startFeedbackPurgeWorker();
+  startFeedbackModerationCommitteeExpiryWorker();
   startEventLoggerWorker();
   startEventRetentionWorker();
   // Trust Score Scheduler (G1): tính lại trust score cho toàn bộ donor mỗi 24 giờ
   startTrustScoreScheduler();
   startProjectActivationWorker();
   startDonationCertificateWorker({ sendIssuedEmail: sendDonationCertificateIssuedEmail, sendRevokedEmail: sendDonationCertificateRevokedEmail });
+  startEvidencePostHocLocalizationWorker();
+  startFieldSessionPhotoReservationRecoveryWorker();
 }
 
 /**
@@ -203,9 +209,12 @@ async function startServer(): Promise<void> {
       stopAdminAuditArchiveWorker();
       stopAdminActionOutboxWorker();
       stopFeedbackPurgeWorker();
+      stopFeedbackModerationCommitteeExpiryWorker();
       await stopEventLoggerWorker();
       stopEventRetentionWorker();
       await stopDonationCertificateWorker();
+      stopEvidencePostHocLocalizationWorker();
+      stopFieldSessionPhotoReservationRecoveryWorker();
     } catch (error) {
       logger.error('Lỗi khi shutdown workers.', {
         errorMessage: (error as Error).message

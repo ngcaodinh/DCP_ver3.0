@@ -46,7 +46,7 @@ describe('AuditorListingVerificationForm', () => {
 
     await waitFor(() => expect(mocks.submitConfirmed).toHaveBeenCalledOnce());
     expect(mocks.submitConfirmed).toHaveBeenCalledWith('auditor-token', expect.not.objectContaining({ reason: expect.anything() }));
-    expect(mocks.fetchApi).not.toHaveBeenCalled();
+    expect(mocks.fetchApi).toHaveBeenCalledWith('/api/oracle/geofence/project-1', expect.objectContaining({ headers: { Authorization: 'Bearer auditor-token' } }));
   });
 
   it('shows a success popup and closes the form after confirmation', async () => {

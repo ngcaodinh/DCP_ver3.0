@@ -3,7 +3,8 @@ import { createEvidencePhotoRegistryRecordsFromRepository } from '../repositorie
 import { findProjectById } from '../repositories/projectRepository';
 import { ApplicationError } from '../utils/applicationError';
 import { runMongoTransaction } from '../utils/mongoTransaction';
-import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, releaseCapturedEvidencePhotoReservations, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { enqueueEvidencePostHocLocalization } from './evidencePostHocLocalization.service';
 
 /** Nộp biên bản hiện trường bằng evidence camera cho một dự án ACTIVE đúng một lần. */
 export async function submitAuditorFieldReport(auditorUserId: string, payload: {
@@ -30,11 +31,12 @@ export async function submitAuditorFieldReport(auditorUserId: string, payload: {
       photos: payload.photos,
       module: 'AUDITOR_FIELD_REPORT',
       ownerUserId: auditorUserId,
+      projectId: project.projectId,
       clientSubmittedAt: payload.clientSubmittedAt,
       serverReceivedAt
     });
     const reportPhotos = evidencePhotos.map(({ lowAccuracyOverride, ...photo }) => ({ ...photo, isLowAccuracyOverride: lowAccuracyOverride }));
-    return await runMongoTransaction(async session => {
+    const result = await runMongoTransaction(async session => {
       const report = await createAuditorFieldReportFromRepository({
         projectId: project.projectId,
         auditorUserId,
@@ -53,7 +55,10 @@ export async function submitAuditorFieldReport(auditorUserId: string, payload: {
       })), session);
       return { reportId: report.reportId };
     });
+    void enqueueEvidencePostHocLocalization({ photos: evidencePhotos, module: 'AUDITOR_FIELD_REPORT', refId: result.reportId, projectId: project.projectId });
+    return result;
   } catch (error) {
+    await releaseCapturedEvidencePhotoReservations(evidencePhotos, auditorUserId);
     await cleanupCapturedEvidencePhotos(evidencePhotos);
     const duplicateKeyError = error as { code?: number; writeErrors?: Array<{ err?: { keyPattern?: Record<string, unknown> } }>; keyPattern?: Record<string, unknown> };
     const keyPattern = duplicateKeyError.keyPattern || duplicateKeyError.writeErrors?.[0]?.err?.keyPattern;

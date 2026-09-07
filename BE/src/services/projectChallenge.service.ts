@@ -8,7 +8,8 @@ import { findProjectById, updateProjectIfStatus } from '../repositories/projectR
 import { ApplicationError } from '../utils/applicationError';
 import { openArbitrationCase } from './projectArbitration.service';
 import { runMongoTransaction } from '../utils/mongoTransaction';
-import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, releaseCapturedEvidencePhotoReservations, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
+import { enqueueEvidencePostHocLocalization } from './evidencePostHocLocalization.service';
 
 interface MongoDuplicateKeyError {
   code?: number;
@@ -60,6 +61,7 @@ export async function submitProjectChallenge(
       photos: payload.photos || [],
       module: 'PROJECT_CHALLENGE',
       ownerUserId: auditorUserId,
+      projectId: project.projectId,
       clientSubmittedAt: payload.clientSubmittedAt || serverReceivedAt.toISOString(),
       serverReceivedAt
     });
@@ -97,8 +99,10 @@ export async function submitProjectChallenge(
       return { challengeId: challenge.challengeId, arbitrationId: arbitration.arbitrationId, projectStatus: 'DISPUTED' };
     });
     challengeOpened = true;
+    void enqueueEvidencePostHocLocalization({ photos: evidencePhotos, module: 'PROJECT_CHALLENGE', refId: result.challengeId, projectId: project.projectId });
     return result;
   } catch (error) {
+    await releaseCapturedEvidencePhotoReservations(evidencePhotos, auditorUserId);
     await cleanupCapturedEvidencePhotos(evidencePhotos);
     const duplicateKeyError = error as MongoDuplicateKeyError;
     const nestedDuplicateError = duplicateKeyError.writeErrors?.[0]?.err;

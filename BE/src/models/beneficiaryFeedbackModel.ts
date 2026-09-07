@@ -29,6 +29,8 @@ export interface BeneficiaryFeedback {
   batchContentHash: string;
   /** Nguồn tạo feedback để phân biệt batch NGO và form công khai. */
   source: 'batch' | 'public';
+  /** Trạng thái OTP của feedback batch; chỉ verified mới được công bố dưới nhãn tổ chức báo cáo. */
+  batchVerificationStatus?: 'pendingVerification' | 'verified' | 'expired';
   /** Băm IP có salt, chỉ dùng cho phân tích lạm dụng nội bộ. */
   submissionIpHash?: string;
   /** Thời điểm admin xoá mềm feedback; bản ghi sống không có field này. */
@@ -113,6 +115,12 @@ const beneficiaryFeedbackSchema = new Schema<BeneficiaryFeedback>(
       default: 'batch',
       index: true
     },
+    batchVerificationStatus: {
+      type: String,
+      enum: ['pendingVerification', 'verified', 'expired'],
+      required: false,
+      index: true
+    },
     submissionIpHash: {
       type: String,
       required: false
@@ -138,6 +146,8 @@ const beneficiaryFeedbackSchema = new Schema<BeneficiaryFeedback>(
 
 // Compound index cho truy vấn theo project và thời gian
 beneficiaryFeedbackSchema.index({ projectId: 1, submittedAt: -1 });
+// Phủ filter công khai batch đã OTP verify để list/aggregate không quét các bản ghi pending.
+beneficiaryFeedbackSchema.index({ projectId: 1, source: 1, batchVerificationStatus: 1, deletedAt: 1, isFlagged: 1, submittedAt: -1 });
 // Compound index cho danh sách feedback theo tenant, tránh quét collection khi phân trang.
 beneficiaryFeedbackSchema.index({ uploadedByOrganizationId: 1, deletedAt: 1, submittedAt: -1, feedbackId: -1 });
 // Compound index phủ aggregate thống kê theo tenant, trạng thái moderation và rating.
@@ -305,6 +315,20 @@ export async function findSoftDeletedFeedbackForPurge(
     .sort({ deletedAt: 1, feedbackId: 1 })
     .limit(limit)
     .lean<Array<Pick<BeneficiaryFeedback, 'feedbackId' | 'projectId' | 'deletedAt'>>>()
+    .exec();
+}
+
+/** Đọc nguyên bản ghi đã xoá mềm ngay trước purge để service tạo snapshot mã hoá, không dùng cho API trả dữ liệu. */
+export async function findSoftDeletedFeedbackSnapshotPayloadsForPurge(
+  feedbackIds: string[],
+  cutoff: Date
+): Promise<BeneficiaryFeedback[]> {
+  if (feedbackIds.length === 0) return [];
+  return BeneficiaryFeedbackModel.find({
+    feedbackId: { $in: feedbackIds },
+    deletedAt: { $lte: cutoff }
+  })
+    .lean<BeneficiaryFeedback[]>()
     .exec();
 }
 

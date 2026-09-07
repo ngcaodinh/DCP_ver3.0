@@ -3,7 +3,8 @@
 import { type FormEvent, type ReactElement, useEffect, useRef, useState } from 'react';
 import { buildSameOriginApiUrl, fetchApi } from '@/app/utils/apiClient';
 import { readAuthSession } from '@/app/utils/authSession';
-import { EvidenceCameraCapture } from '../common/evidenceCamera/EvidenceCameraCapture';
+import { FieldSessionEvidenceCameraCapture } from '../common/evidenceCamera/FieldSessionEvidenceCameraCapture';
+import { removeDraft } from '@/app/utils/offlineEvidenceStore';
 import type { CapturedEvidencePhoto } from '../common/evidenceCamera/types';
 
 type ActiveProject = { projectId: string; name: string; milestonePlan: Array<{ milestoneIndex: number; milestoneKey: string; description: string }>; fieldReport?: { reportId: string } | null };
@@ -52,6 +53,7 @@ export default function AuditorFieldReportForm({ projects, onSubmitted }: { proj
           photos: photos.map(({ localId, previewObjectUrl, ...photo }) => photo)
         })
       });
+      await Promise.allSettled(photos.map(photo => removeDraft(photo.localId)));
       setMessage('Đã nộp biên bản; dự án được khóa không thể nộp đè.');
       setProjectId('');
       setNote('');
@@ -99,7 +101,7 @@ export default function AuditorFieldReportForm({ projects, onSubmitted }: { proj
             <textarea id="auditor-field-report-note" rows={5} className="w-full resize-y rounded-xl border border-emerald-200 bg-white px-3 py-2.5 text-base leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-600 focus:ring-4 focus:ring-emerald-100 sm:text-sm" minLength={20} value={note} onChange={event => setNote(event.target.value)} placeholder="Mô tả các quan sát thực tế (tối thiểu 20 ký tự)" required />
           </div>
 
-          {project && <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 sm:p-4"><EvidenceCameraCapture maxPhotos={5} photos={photos} onChange={setPhotos} moduleLabel="biên bản hiện trường" disabled={isSubmitting} /></div>}
+          {project && <div key={project.projectId} className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 sm:p-4"><FieldSessionEvidenceCameraCapture projectId={project.projectId} maxPhotos={5} photos={photos} onChange={setPhotos} moduleLabel="biên bản hiện trường" disabled={isSubmitting} /></div>}
 
           <div className="flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs leading-5 text-slate-500">Biên bản đã nộp sẽ khóa dự án và không thể thay thế.</p>

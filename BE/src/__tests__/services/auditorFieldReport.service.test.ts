@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectRecord } from '../../models/projectModel';
 
-const { mockCleanupPhotos, mockCreate, mockCreateRegistry, mockFindReport, mockFindProject, mockProcessPhotos } = vi.hoisted(() => ({ mockCleanupPhotos: vi.fn(), mockCreate: vi.fn(), mockCreateRegistry: vi.fn(), mockFindReport: vi.fn(), mockFindProject: vi.fn(), mockProcessPhotos: vi.fn() }));
+const { mockCleanupPhotos, mockCreate, mockCreateRegistry, mockFindReport, mockFindProject, mockProcessPhotos, mockReleaseReservations } = vi.hoisted(() => ({ mockCleanupPhotos: vi.fn(), mockCreate: vi.fn(), mockCreateRegistry: vi.fn(), mockFindReport: vi.fn(), mockFindProject: vi.fn(), mockProcessPhotos: vi.fn(), mockReleaseReservations: vi.fn() }));
 vi.mock('../../repositories/auditorFieldReportRepository', () => ({ createAuditorFieldReportFromRepository: mockCreate, findAuditorFieldReportByProjectIdFromRepository: mockFindReport }));
 vi.mock('../../repositories/evidencePhotoRegistryRepository', () => ({ createEvidencePhotoRegistryRecordsFromRepository: mockCreateRegistry }));
 vi.mock('../../repositories/projectRepository', () => ({ findProjectById: mockFindProject }));
-vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mockProcessPhotos, cleanupCapturedEvidencePhotos: mockCleanupPhotos }));
+vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mockProcessPhotos, cleanupCapturedEvidencePhotos: mockCleanupPhotos, releaseCapturedEvidencePhotoReservations: mockReleaseReservations }));
 vi.mock('../../utils/mongoTransaction', () => ({ runMongoTransaction: async (work: (session: undefined) => unknown) => work(undefined) }));
 import { submitAuditorFieldReport } from '../../services/auditorFieldReport.service';
 
@@ -40,5 +40,14 @@ describe('auditor field report service', () => {
 
   it('rejects milestones outside the project plan', async () => {
     await expect(submitAuditorFieldReport('auditor-1', { ...payload, verifiedMilestoneIndexes: [3, 4] })).rejects.toMatchObject({ errorCode: 'MILESTONE_NOT_FOUND' });
+  });
+
+  it('releases captured session quota when the report transaction fails before commit', async () => {
+    mockCreate.mockRejectedValueOnce(new Error('transaction aborted'));
+
+    await expect(submitAuditorFieldReport('auditor-1', payload)).rejects.toThrow('transaction aborted');
+
+    expect(mockReleaseReservations).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ cid: 'bafyfield' })]), 'auditor-1');
+    expect(mockCleanupPhotos).toHaveBeenCalledTimes(1);
   });
 });

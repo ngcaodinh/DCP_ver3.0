@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   purge: vi.fn(),
+  purgeExpiredSnapshots: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
 
-vi.mock('../../services/feedbackPurge.service', () => ({ purgeSoftDeletedFeedback: mocks.purge }));
+vi.mock('../../services/feedbackPurge.service', () => ({
+  purgeSoftDeletedFeedback: mocks.purge,
+  purgeExpiredFeedbackSnapshots: mocks.purgeExpiredSnapshots
+}));
 vi.mock('../../config/logger', () => ({
   getLogger: vi.fn(() => mocks.logger)
 }));
@@ -31,6 +35,7 @@ describe('feedbackPurgeWorker', () => {
     vi.useFakeTimers();
     delete process.env.FEEDBACK_PURGE_ENABLED;
     mocks.purge.mockResolvedValue(emptyResult);
+    mocks.purgeExpiredSnapshots.mockResolvedValue(0);
   });
 
   afterEach(() => {
@@ -46,6 +51,7 @@ describe('feedbackPurgeWorker', () => {
     process.env.FEEDBACK_PURGE_ENABLED = 'true';
     await runFeedbackPurgeOnce();
     expect(mocks.purge).toHaveBeenCalledWith({ maxBatches: 100, timeBudgetMs: 30_000 });
+    expect(mocks.purgeExpiredSnapshots).toHaveBeenCalledOnce();
   });
 
   it('không chạy chồng và hẹn drain sau 60 giây khi hasMore', async () => {

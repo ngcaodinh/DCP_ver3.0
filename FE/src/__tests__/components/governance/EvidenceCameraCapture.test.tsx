@@ -1,5 +1,16 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+const { mockCaptureImage, mockPutDraft, mockRemoveDraft } = vi.hoisted(() => ({
+  mockCaptureImage: vi.fn(),
+  mockPutDraft: vi.fn(),
+  mockRemoveDraft: vi.fn()
+}));
+
+vi.mock('@/app/components/common/evidenceCamera/captureImageFromVideo', () => ({ captureImageFromVideo: mockCaptureImage }));
+vi.mock('@/app/utils/offlineEvidenceStore', () => ({ putDraft: mockPutDraft, removeDraft: mockRemoveDraft }));
+vi.mock('@/app/utils/authSession', () => ({ readAuthSession: () => ({ userId: 'auditor-1' }) }));
+
 import { EvidenceCameraCapture } from '@/app/components/common/evidenceCamera/EvidenceCameraCapture';
 
 const originalHiddenDescriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
@@ -19,6 +30,11 @@ afterEach(() => {
   restoreDescriptor(navigator, 'mediaDevices', originalMediaDevicesDescriptor);
   restoreDescriptor(navigator, 'geolocation', originalGeolocationDescriptor);
   restoreDescriptor(window, 'isSecureContext', originalSecureContextDescriptor);
+});
+
+beforeEach(() => {
+  mockPutDraft.mockResolvedValue(undefined);
+  mockRemoveDraft.mockResolvedValue(undefined);
 });
 
 describe('EvidenceCameraCapture', () => {
@@ -107,7 +123,7 @@ describe('EvidenceCameraCapture', () => {
     unmount();
   });
 
-  it('clears the active location watcher while hidden and creates only one fresh watcher on resume', async () => {
+  it('keeps the active location watcher while hidden and only restarts the camera on resume', async () => {
     const firstTrackStop = vi.fn();
     const secondTrackStop = vi.fn();
     const getUserMedia = vi.fn()
@@ -130,14 +146,40 @@ describe('EvidenceCameraCapture', () => {
 
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     fireEvent(document, new Event('visibilitychange'));
-    expect(clearWatch).toHaveBeenCalledWith(42);
+    expect(clearWatch).not.toHaveBeenCalled();
     expect(firstTrackStop).toHaveBeenCalledTimes(1);
 
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     fireEvent(document, new Event('visibilitychange'));
-    await waitFor(() => expect(watchPosition).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+    expect(watchPosition).toHaveBeenCalledTimes(1);
     unmount();
-    expect(clearWatch).toHaveBeenCalledTimes(2);
+    expect(clearWatch).toHaveBeenCalledWith(42);
     expect(secondTrackStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the offline persistence warning visible when a captured photo cannot be stored', async () => {
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [] });
+    const watchPosition = vi.fn((success: PositionCallback) => {
+      success({ coords: { accuracy: 10, latitude: 21, longitude: 105 }, timestamp: Date.now() } as GeolocationPosition);
+      return 42;
+    });
+    mockCaptureImage.mockResolvedValue({ blob: new Blob(['image'], { type: 'image/jpeg' }), contentBase64: 'aW1hZ2U=' });
+    mockPutDraft.mockRejectedValueOnce(new Error('IndexedDB quota exceeded'));
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:captured-photo');
+
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { watchPosition, clearWatch: vi.fn() } });
+
+    const onChange = vi.fn();
+    const { unmount } = render(<EvidenceCameraCapture maxPhotos={5} photos={[]} onChange={onChange} moduleLabel="khiếu nại" projectId="project-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Bật camera và vị trí' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Chụp ảnh' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Chụp ảnh' }));
+
+    expect(await screen.findByText('Có ảnh chỉ còn trong tab vì chưa lưu được vào kho offline. Hãy giữ tab mở cho tới khi ảnh được lưu lại.')).toBeInTheDocument();
+    expect(onChange).toHaveBeenCalledWith([expect.objectContaining({ localId: expect.any(String) })]);
+    unmount();
   });
 });

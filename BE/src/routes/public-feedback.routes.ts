@@ -10,6 +10,11 @@ import {
   getPublicFeedbackListController,
   getPublicFeedbackStatsController
 } from '../controllers/publicFeedbackController';
+import { getFeedbackModerationProofController } from '../controllers/feedbackModerationProofController';
+import {
+  handleGetFeedbackBatchOtpVerificationStatus,
+  handleVerifyFeedbackBatchOtp
+} from '../controllers/feedbackBatchOtpVerificationController';
 import {
   getFeedbackFormContextController,
   submitSingleFeedbackController
@@ -92,6 +97,10 @@ export function createPublicFeedbackRoutes(): Router {
       clientIpResolver: getPublicFeedbackClientIp
     }
   );
+  const batchOtpVerificationRateLimiter = createRateLimitMiddleware(10, 60_000, {
+    bucketName: 'feedback:batch-otp-verification',
+    clientIpResolver: getPublicFeedbackClientIp
+  });
   const observeFormContextIdentity = createFeedbackIdentityObservationMiddleware('form-context');
   const observeStatsIdentity = createFeedbackIdentityObservationMiddleware('stats');
 
@@ -104,6 +113,26 @@ export function createPublicFeedbackRoutes(): Router {
     observeFormContextIdentity,
     feedbackFormContextRateLimiter,
     getFeedbackFormContextController
+  );
+
+  /** OTP batch công khai nhưng bị limit chặt để không trở thành oracle dò mã sáu số. */
+  router.get(
+    '/verification/:feedbackId',
+    batchOtpVerificationRateLimiter,
+    handleGetFeedbackBatchOtpVerificationStatus
+  );
+
+  router.post(
+    '/verification/:feedbackId',
+    batchOtpVerificationRateLimiter,
+    handleVerifyFeedbackBatchOtp
+  );
+
+  /** GET proof trả payload và chữ ký của quyết định đã chốt để kiểm chứng EIP-712 độc lập. */
+  router.get(
+    '/moderation/:decisionId/proof',
+    publicFeedbackRateLimiter,
+    getFeedbackModerationProofController
   );
 
   /**

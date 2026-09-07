@@ -17,7 +17,8 @@ export const beneficiaryFeedbackRowSchema = z.object({
     .max(5000, 'Comment vượt quá giới hạn 5000 ký tự.'),
   submittedAt: z.string({ required_error: 'submittedAt là bắt buộc.' })
     .datetime('submittedAt phải theo định dạng ISO datetime.'),
-  location: z.string().trim().optional()
+  location: z.string().trim().optional(),
+  beneficiaryPhone: z.string().trim().min(8).max(32).optional()
 });
 
 export type BeneficiaryFeedbackRow = z.infer<typeof beneficiaryFeedbackRowSchema>;

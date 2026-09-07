@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   moderation: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(200).json({ success: true })),
+  proposeModeration: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(202).json({ success: true })),
+  prepareSnapshotAccess: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(200).json({ success: true })),
+  voteSnapshotAccess: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(200).json({ success: true })),
+  readSnapshotAccess: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(200).json({ success: true })),
   listFlagged: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(200).json({ success: true, data: { items: [] } })),
   deleteFeedback: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(200).json({ success: true })),
   restoreFeedback: vi.fn((_req: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) => res.status(200).json({ success: true })),
@@ -19,7 +23,9 @@ const mocks = vi.hoisted(() => ({
           ? 'organizations'
           : authorization === 'Bearer donor'
             ? 'donor'
-            : 'operator'
+            : authorization === 'Bearer chair'
+              ? 'executive_chair'
+              : 'operator'
     };
     next();
   }),
@@ -31,6 +37,17 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../controllers/feedbackModerationController', () => ({ handleFeedbackModeration: mocks.moderation }));
+vi.mock('../../controllers/feedbackModerationCommitteeController', () => ({
+  handleGetExecutivePendingFeedbackModeration: mocks.moderation,
+  handlePrepareFeedbackModerationVoteSignature: mocks.moderation,
+  handleProposeFeedbackModerationAction: mocks.proposeModeration,
+  handleVoteOnFeedbackModeration: mocks.moderation
+}));
+vi.mock('../../controllers/feedbackPurgeSnapshotAccessController', () => ({
+  handlePrepareFeedbackPurgeSnapshotAccessSignature: mocks.prepareSnapshotAccess,
+  handleVoteForFeedbackPurgeSnapshotAccess: mocks.voteSnapshotAccess,
+  handleReadAuthorizedFeedbackPurgeSnapshot: mocks.readSnapshotAccess
+}));
 vi.mock('../../controllers/flaggedFeedbackController', () => ({
   handleListFlaggedFeedback: mocks.listFlagged,
   handleDeleteFeedback: mocks.deleteFeedback,
@@ -69,10 +86,10 @@ describe('feedback moderation route', () => {
     expect(mocks.moderation).not.toHaveBeenCalled();
   });
 
-  it('routes only canonical flag/unflag actions to moderation controller', async () => {
+  it('chỉ cho admin tạo proposal flag/unflag, không tự chấp hành moderation', async () => {
     const app = createTestApp();
-    await request(app).post('/api/feedback/f-1/unflag').set('Authorization', 'Bearer admin').send({ reason: 'Evidence was reviewed' }).expect(200);
-    expect(mocks.moderation).toHaveBeenCalledTimes(1);
+    await request(app).post('/api/feedback/f-1/unflag').set('Authorization', 'Bearer admin').send({ reason: 'Evidence was reviewed' }).expect(202);
+    expect(mocks.proposeModeration).toHaveBeenCalledTimes(1);
     await request(app).post('/api/feedback/f-1/delete').set('Authorization', 'Bearer admin').send({ reason: 'Evidence was reviewed' }).expect(404);
   });
 
@@ -81,12 +98,13 @@ describe('feedback moderation route', () => {
     await request(app).get('/api/feedback/flagged').expect(401);
     await request(app).get('/api/feedback/flagged').set('Authorization', 'Bearer operator').expect(403);
     await request(app).get('/api/feedback/flagged').set('Authorization', 'Bearer admin').expect(200);
-    await request(app).post('/api/feedback/f-1/restore').set('Authorization', 'Bearer admin').send({ reason: 'Restore reviewed item' }).expect(200);
-    await request(app).delete('/api/feedback/f-1').set('Authorization', 'Bearer admin').send({ reason: 'Delete flagged item' }).expect(200);
+    await request(app).post('/api/feedback/f-1/restore').set('Authorization', 'Bearer admin').send({ reason: 'Restore reviewed item' }).expect(202);
+    await request(app).delete('/api/feedback/f-1').set('Authorization', 'Bearer admin').send({ reason: 'Delete flagged item' }).expect(202);
 
     expect(mocks.listFlagged).toHaveBeenCalledTimes(1);
-    expect(mocks.restoreFeedback).toHaveBeenCalledTimes(1);
-    expect(mocks.deleteFeedback).toHaveBeenCalledTimes(1);
+    expect(mocks.restoreFeedback).not.toHaveBeenCalled();
+    expect(mocks.deleteFeedback).not.toHaveBeenCalled();
+    expect(mocks.proposeModeration).toHaveBeenCalledTimes(2);
     expect(mocks.moderation).toHaveBeenCalledTimes(0);
   });
 
@@ -97,5 +115,13 @@ describe('feedback moderation route', () => {
     await request(app).get('/api/feedback/organization').set('Authorization', 'Bearer admin').expect(403);
     await request(app).get('/api/feedback/organization').set('Authorization', 'Bearer organizations').expect(200);
     expect(mocks.organizationFeedback).toHaveBeenCalledTimes(1);
+  });
+
+  it('chỉ cho ghế Ủy ban tươi truy cập các route dual-control của purge snapshot', async () => {
+    const app = createTestApp();
+    const snapshotId = '01d743bd-3d53-4cf1-9ce7-8aa3b2819c65';
+    await request(app).post(`/api/feedback/purge-snapshots/${snapshotId}/signing-payload`).set('Authorization', 'Bearer admin').send({ decision: 'APPROVE', reason: 'Đủ căn cứ để mở snapshot phục vụ điều tra.' }).expect(403);
+    await request(app).post(`/api/feedback/purge-snapshots/${snapshotId}/signing-payload`).set('Authorization', 'Bearer chair').send({ decision: 'APPROVE', reason: 'Đủ căn cứ để mở snapshot phục vụ điều tra.' }).expect(200);
+    expect(mocks.prepareSnapshotAccess).toHaveBeenCalledOnce();
   });
 });

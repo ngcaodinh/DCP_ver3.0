@@ -26,6 +26,7 @@ import {
 } from '../utils/feedbackBatchError';
 import { escapeFormulaInjection, hashBeneficiaryName } from '../utils/feedbackText';
 import * as eventLoggerService from './event-logger.service';
+import { issueFeedbackBatchOtp } from './feedbackBatchOtpVerification.service';
 
 export { escapeFormulaInjection, hashBeneficiaryName } from '../utils/feedbackText';
 
@@ -55,6 +56,9 @@ export const MAX_BATCH_SIZE = 1000;
  */
 export const MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024;
 
+/** Số SMS OTP được phát song song để không làm quá tải transport khi batch có 1.000 dòng. */
+const OTP_DELIVERY_CONCURRENCY = 10;
+
 /**
  * Kiểu dữ liệu đầu vào cho batch feedback.
  */
@@ -71,6 +75,8 @@ export interface BatchFeedbackResult {
   isDuplicate?: boolean;
   duplicateOfBatchContentHash?: string;
   inputType?: BatchInputType;
+  pendingVerification?: number;
+  otpDeliveryFailed?: number;
 }
 
 /**
@@ -187,9 +193,9 @@ async function saveBatchFeedback(
   feedbacks: ProcessedFeedbackRow[],
   uploadedByOrganizationId: string,
   batchContentHash: string
-): Promise<number> {
+): Promise<{ savedCount: number; otpDeliveryFailed: number }> {
   if (feedbacks.length === 0) {
-    return 0;
+    return { savedCount: 0, otpDeliveryFailed: 0 };
   }
 
   const documents = feedbacks.map((row) => {
@@ -206,11 +212,32 @@ async function saveBatchFeedback(
       isFlagged: row.isFlagged,
       uploadedByOrganizationId,
       batchContentHash,
-      source: 'batch' as const
+      source: 'batch' as const,
+      batchVerificationStatus: 'pendingVerification' as const
     };
   });
 
   await BeneficiaryFeedbackModel.insertMany(documents, { ordered: false });
+  const otpDeliveries: Array<{ delivered: boolean }> = [];
+  for (let offset = 0; offset < documents.length; offset += OTP_DELIVERY_CONCURRENCY) {
+    // Chỉ phát một cụm SMS tại một thời điểm để batch lớn không bão hoà Twilio/transport.
+    const deliveries = await Promise.all(documents
+      .slice(offset, offset + OTP_DELIVERY_CONCURRENCY)
+      .map(async (document, index) => {
+        const beneficiaryPhone = feedbacks[offset + index].data.beneficiaryPhone;
+        if (!beneficiaryPhone) return { delivered: true };
+        try {
+          return await issueFeedbackBatchOtp({ feedbackId: document.feedbackId, beneficiaryPhone });
+        } catch (error) {
+          logger.warn('Không thể phát OTP feedback batch; feedback vẫn ở trạng thái chờ xác thực.', {
+            feedbackId: document.feedbackId,
+            errorName: error instanceof Error ? error.name : 'UNKNOWN_ERROR'
+          });
+          return { delivered: false };
+        }
+      }));
+    otpDeliveries.push(...deliveries);
+  }
   // Chỉ phát event sau khi batch đã ghi thành công để event stream không chứa feedback chưa tồn tại trong MongoDB.
   for (const [index, document] of documents.entries()) {
     const row = feedbacks[index];
@@ -230,7 +257,7 @@ async function saveBatchFeedback(
       }
     });
   }
-  return documents.length;
+  return { savedCount: documents.length, otpDeliveryFailed: otpDeliveries.filter(delivery => !delivery.delivered).length };
 }
 
 /**
@@ -368,9 +395,12 @@ async function processBatch(
 
   let savedCount = 0;
   let flaggedCount = 0;
+  let otpDeliveryFailed = 0;
 
   if (processedRows.length > 0) {
-    savedCount = await saveBatchFeedback(processedRows, uploadedByOrganizationId, batchContentHash);
+    const saveResult = await saveBatchFeedback(processedRows, uploadedByOrganizationId, batchContentHash);
+    savedCount = saveResult.savedCount;
+    otpDeliveryFailed = saveResult.otpDeliveryFailed;
     flaggedCount = processedRows.filter((r) => r.isFlagged).length;
 
     // Dọn cache stats public sau khi batch đã ghi thành công để số liệu các màn hình đồng nhất.
@@ -391,6 +421,8 @@ async function processBatch(
     failed: validationErrors.length,
     errors: validationErrors,
     flaggedCount,
+    pendingVerification: savedCount,
+    otpDeliveryFailed,
     inputType
   };
 }

@@ -52,6 +52,9 @@ function toGalleryPhotos(photos: ExecutiveEvidencePhoto[], sourceLabel: string):
     deviationLevel: photo.deviationLevel,
     isLowAccuracyOverride: photo.isLowAccuracyOverride,
     lowAccuracyReason: photo.lowAccuracyReason,
+    assuranceLevel: photo.assuranceLevel,
+    assuranceConflict: photo.assuranceConflict,
+    uncertaintyRadiusMeters: photo.uncertaintyRadiusMeters,
     sourceLabel
   }));
 }

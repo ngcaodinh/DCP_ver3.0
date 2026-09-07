@@ -27,7 +27,13 @@ function getRedisUrl(): string {
 /** Hàm tạo Redis client singleton. Mục đích: tái sử dụng một kết nối Redis cho toàn ứng dụng. */
 function getRedisClientSingleton() {
   if (!cachedRedisClient) {
-    cachedRedisClient = createClient({ url: getRedisUrl() });
+    // Môi trường performance synthetic không được treo startup vô hạn khi máy
+    // không chạy Redis; rate limit API vẫn fallback về in-memory như thiết kế.
+    const isPerformanceEnvironment = process.env.NODE_ENV === 'performance';
+    cachedRedisClient = createClient({
+      url: getRedisUrl(),
+      ...(isPerformanceEnvironment ? { socket: { reconnectStrategy: false } } : {})
+    });
 
     // Ghi chú logic phức tạp: dùng .once() thay vì .on() để tránh đăng ký nhiều listener
     // mỗi khi ts-node-dev restart server → mỗi error chỉ được log ĐÚNG 1 lần.

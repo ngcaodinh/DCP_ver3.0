@@ -2,6 +2,7 @@ import { getLogger } from '../config/logger';
 import { runWithWorkerContext } from '../config/requestContext';
 import {
   purgeSoftDeletedFeedback,
+  purgeExpiredFeedbackSnapshots,
   type PurgeSoftDeletedFeedbackResult
 } from '../services/feedbackPurge.service';
 
@@ -53,11 +54,13 @@ async function runFeedbackPurgeOnceInternal(): Promise<PurgeSoftDeletedFeedbackR
       maxBatches: PURGE_MAX_BATCHES_PER_RUN,
       timeBudgetMs: PURGE_TIME_BUDGET_MS
     });
+    const expiredSnapshotsPurged = await purgeExpiredFeedbackSnapshots();
     logger.info('Feedback purge worker hoàn tất chu kỳ.', {
       context: {
         cutoff: result.cutoff,
         scanned: result.scanned,
         purged: result.purged,
+        expiredSnapshotsPurged,
         hasMore: result.hasMore
       }
     });

@@ -29,6 +29,9 @@ vi.mock('../../services/publicFeedback.service', () => ({
 vi.mock('../../services/event-logger.service', () => ({
   logEvent: vi.fn()
 }));
+vi.mock('../../services/feedbackBatchOtpVerification.service', () => ({
+  issueFeedbackBatchOtp: vi.fn().mockResolvedValue({ delivered: true })
+}));
 
 // Import sau khi mock
 import {
@@ -42,6 +45,7 @@ import {
 import { BeneficiaryFeedbackModel } from '../../models/beneficiaryFeedbackModel';
 import { invalidatePublicFeedbackStatsCache } from '../../services/publicFeedback.service';
 import { logEvent } from '../../services/event-logger.service';
+import { issueFeedbackBatchOtp } from '../../services/feedbackBatchOtpVerification.service';
 
 describe('feedbackBatch.service', () => {
   beforeEach(() => {
@@ -204,6 +208,41 @@ proj2,Le C,3,Okay,2024-01-15T12:00:00Z`;
   });
 
   describe('processJsonBatchFeedback', () => {
+    it('giữ batch không có beneficiaryPhone ở pendingVerification và không phát OTP', async () => {
+      const payload = [{
+        projectId: 'proj-pending', beneficiaryName: 'Nguyen Van A', rating: 4,
+        comment: 'Phản hồi chưa có số xác thực.', submittedAt: '2024-01-15T10:00:00Z'
+      }];
+
+      await processJsonBatchFeedback(payload, 'org123');
+
+      const insertedDocument = (BeneficiaryFeedbackModel.insertMany as ReturnType<typeof vi.fn>).mock.calls[0][0][0];
+      expect(insertedDocument.batchVerificationStatus).toBe('pendingVerification');
+      expect(issueFeedbackBatchOtp).not.toHaveBeenCalled();
+    });
+
+    it('giới hạn số SMS OTP chạy đồng thời khi batch có nhiều số điện thoại', async () => {
+      let activeDeliveries = 0;
+      let maximumActiveDeliveries = 0;
+      vi.mocked(issueFeedbackBatchOtp).mockImplementation(async () => {
+        activeDeliveries += 1;
+        maximumActiveDeliveries = Math.max(maximumActiveDeliveries, activeDeliveries);
+        await Promise.resolve();
+        activeDeliveries -= 1;
+        return { delivered: true };
+      });
+      const payload = Array.from({ length: 11 }, (_, index) => ({
+        projectId: 'proj-otp-bounded', beneficiaryName: `Beneficiary ${index}`, rating: 4,
+        comment: 'Phản hồi cần xác thực OTP.', submittedAt: '2024-01-15T10:00:00Z',
+        beneficiaryPhone: `0901234${String(index).padStart(3, '0')}`
+      }));
+
+      await processJsonBatchFeedback(payload, 'org123');
+
+      expect(issueFeedbackBatchOtp).toHaveBeenCalledTimes(11);
+      expect(maximumActiveDeliveries).toBeLessThanOrEqual(10);
+    });
+
     beforeEach(() => {
       vi.clearAllMocks();
     });

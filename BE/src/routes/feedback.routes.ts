@@ -14,14 +14,21 @@ import {
   createUploadValidationMiddleware
 } from '../middleware/upload-validation.middleware';
 import { FEEDBACK_BATCH_RATE_LIMIT_CONFIG, MAX_UPLOAD_SIZE_BYTES } from '../controllers/feedbackBatchController';
-import { handleFeedbackModeration } from '../controllers/feedbackModerationController';
-import {
-  handleDeleteFeedback,
-  handleListFlaggedFeedback,
-  handleRestoreFeedback
-} from '../controllers/flaggedFeedbackController';
+import { handleListFlaggedFeedback } from '../controllers/flaggedFeedbackController';
 import { handleListOrganizationFeedback } from '../controllers/organizationFeedbackController';
 import { sendErrorResponse } from '../utils/apiResponse';
+import {
+  handleGetExecutivePendingFeedbackModeration,
+  handlePrepareFeedbackModerationVoteSignature,
+  handleProposeFeedbackModerationAction,
+  handleVoteOnFeedbackModeration
+} from '../controllers/feedbackModerationCommitteeController';
+import { EXECUTIVE_VOTER_ROLES } from '../constants/governanceRoles';
+import {
+  handlePrepareFeedbackPurgeSnapshotAccessSignature,
+  handleReadAuthorizedFeedbackPurgeSnapshot,
+  handleVoteForFeedbackPurgeSnapshotAccess
+} from '../controllers/feedbackPurgeSnapshotAccessController';
 
 /**
  * Giới hạn file size cho upload (tái sử dụng từ service).
@@ -119,12 +126,62 @@ export function createFeedbackRoutes(): Router {
     handleListOrganizationFeedback
   );
 
+  // Route literal Ủy ban phải đứng trước parameter route để không bị feedbackId nuốt mất.
+  router.get(
+    '/executive/pending',
+    createAuthenticationMiddleware(),
+    createFreshRoleAuthorizationMiddleware([...EXECUTIVE_VOTER_ROLES]),
+    feedbackModerationRateLimiter,
+    handleGetExecutivePendingFeedbackModeration
+  );
+
+  router.post(
+    '/executive/:decisionId/signing-payload',
+    createAuthenticationMiddleware(),
+    createFreshRoleAuthorizationMiddleware([...EXECUTIVE_VOTER_ROLES]),
+    feedbackModerationRateLimiter,
+    handlePrepareFeedbackModerationVoteSignature
+  );
+
+  router.post(
+    '/executive/:decisionId/vote',
+    createAuthenticationMiddleware(),
+    createFreshRoleAuthorizationMiddleware([...EXECUTIVE_VOTER_ROLES]),
+    feedbackModerationRateLimiter,
+    handleVoteOnFeedbackModeration
+  );
+
+  // Snapshot purge không có endpoint đọc thông thường; mọi thao tác đều yêu cầu ghế Ủy ban tươi và rate limit riêng của moderation.
+  router.post(
+    '/purge-snapshots/:snapshotId/signing-payload',
+    createAuthenticationMiddleware(),
+    createFreshRoleAuthorizationMiddleware([...EXECUTIVE_VOTER_ROLES]),
+    feedbackModerationRateLimiter,
+    handlePrepareFeedbackPurgeSnapshotAccessSignature
+  );
+
+  router.post(
+    '/purge-snapshots/access/:accessDecisionId/vote',
+    createAuthenticationMiddleware(),
+    createFreshRoleAuthorizationMiddleware([...EXECUTIVE_VOTER_ROLES]),
+    feedbackModerationRateLimiter,
+    handleVoteForFeedbackPurgeSnapshotAccess
+  );
+
+  router.get(
+    '/purge-snapshots/access/:accessDecisionId',
+    createAuthenticationMiddleware(),
+    createFreshRoleAuthorizationMiddleware([...EXECUTIVE_VOTER_ROLES]),
+    feedbackModerationRateLimiter,
+    handleReadAuthorizedFeedbackPurgeSnapshot
+  );
+
   router.post(
     '/:feedbackId/restore',
     createAuthenticationMiddleware(),
     createFreshRoleAuthorizationMiddleware(['admin']),
     feedbackModerationRateLimiter,
-    handleRestoreFeedback
+    (request, response) => handleProposeFeedbackModerationAction(request, response, 'RESTORE')
   );
 
   // F5/E8: chỉ admin active mới được đổi state moderation và tạo audit trail.
@@ -133,7 +190,11 @@ export function createFeedbackRoutes(): Router {
     createAuthenticationMiddleware(),
     createFreshRoleAuthorizationMiddleware(['admin']),
     feedbackModerationRateLimiter,
-    handleFeedbackModeration
+    (request, response) => handleProposeFeedbackModerationAction(
+      request,
+      response,
+      request.params.action === 'flag' ? 'FLAG' : 'UNFLAG'
+    )
   );
 
   router.delete(
@@ -141,7 +202,7 @@ export function createFeedbackRoutes(): Router {
     createAuthenticationMiddleware(),
     createFreshRoleAuthorizationMiddleware(['admin']),
     feedbackModerationRateLimiter,
-    handleDeleteFeedback
+    (request, response) => handleProposeFeedbackModerationAction(request, response, 'DELETE')
   );
 
   /**

@@ -133,12 +133,20 @@ describe('publicFeedback.service - unit tests', () => {
       expect(mockFind).toHaveBeenCalledWith({
         projectId: 'test-project-1',
         isFlagged: false,
-        deletedAt: null
+        deletedAt: null,
+        $or: [
+          { source: 'public' },
+          { source: 'batch', batchVerificationStatus: 'verified' }
+        ]
       });
       expect(mockCountDocuments).toHaveBeenCalledWith({
         projectId: 'test-project-1',
         isFlagged: false,
-        deletedAt: null
+        deletedAt: null,
+        $or: [
+          { source: 'public' },
+          { source: 'batch', batchVerificationStatus: 'verified' }
+        ]
       });
     });
 
@@ -149,11 +157,7 @@ describe('publicFeedback.service - unit tests', () => {
 
       await getPublicFeedbackList('proj-A', 1, 20);
 
-      expect(mockFind).toHaveBeenCalledWith({
-        projectId: 'proj-A',
-        isFlagged: false,
-        deletedAt: null
-      });
+      expect(mockFind).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'proj-A' }));
     });
 
     // A4: Sort by submittedAt DESC
@@ -203,11 +207,27 @@ describe('publicFeedback.service - unit tests', () => {
 
       const mockChain = mockFind();
       expect(mockChain.select).toHaveBeenCalledWith(
-        '-_id feedbackId projectId rating comment submittedAt location'
+        '-_id feedbackId projectId rating comment submittedAt location source'
       );
       expect(mockChain.select).not.toHaveBeenCalledWith('uploadedByOrganizationId');
       expect(mockChain.select).not.toHaveBeenCalledWith('batchContentHash');
       expect(mockChain.select).not.toHaveBeenCalledWith('riskScore');
+    });
+
+    it('A7b: phát hành source nhưng chặn feedback batch chưa OTP verified', async () => {
+      const mockDocs = [createMockLeanDoc({ source: 'public' })];
+      setupFindMock(mockDocs);
+      mockCountDocuments.mockResolvedValue(1);
+
+      const result = await getPublicFeedbackList('test-project-1', 1, 20);
+
+      expect(result.feedbacks[0]?.source).toBe('public');
+      expect(mockFind).toHaveBeenCalledWith(expect.objectContaining({
+        $or: [
+          { source: 'public' },
+          { source: 'batch', batchVerificationStatus: 'verified' }
+        ]
+      }));
     });
 
     // A8: Không phát hành hash tên vì không cần cho giao diện public.
@@ -286,6 +306,30 @@ describe('publicFeedback.service - unit tests', () => {
       expect(result.totalCount).toBe(3);
     });
 
+    it('B3b: trả riêng thống kê beneficiary và tổ chức đã OTP verified', async () => {
+      mockAggregate.mockResolvedValue([{
+        beneficiarySubmittedTotalCount: 3,
+        beneficiarySubmittedRatingTotal: 14,
+        beneficiarySubmittedRating1: 0,
+        beneficiarySubmittedRating2: 0,
+        beneficiarySubmittedRating3: 1,
+        beneficiarySubmittedRating4: 1,
+        beneficiarySubmittedRating5: 1,
+        organizationReportedTotalCount: 2,
+        organizationReportedRatingTotal: 9,
+        organizationReportedRating1: 0,
+        organizationReportedRating2: 0,
+        organizationReportedRating3: 0,
+        organizationReportedRating4: 1,
+        organizationReportedRating5: 1
+      }]);
+
+      const result = await getPublicFeedbackStats('project-separated-stats');
+
+      expect(result.beneficiarySubmitted).toMatchObject({ avgRating: 4.67, totalCount: 3 });
+      expect(result.organizationReported).toMatchObject({ avgRating: 4.5, totalCount: 2 });
+    });
+
     // B4: Mix flagged + non-flagged → chỉ count non-flagged
     it('B4: aggregate filter với isFlagged: false', async () => {
       mockAggregate.mockResolvedValue([{
@@ -299,7 +343,15 @@ describe('publicFeedback.service - unit tests', () => {
       expect(mockAggregate).toHaveBeenCalledWith(
         expect.arrayContaining([
           expect.objectContaining({
-            $match: { projectId: 'test-project-1', isFlagged: false, deletedAt: null }
+            $match: expect.objectContaining({
+              projectId: 'test-project-1',
+              isFlagged: false,
+              deletedAt: null,
+              $or: [
+                { source: 'public' },
+                { source: 'batch', batchVerificationStatus: 'verified' }
+              ]
+            })
           })
         ])
       );
@@ -472,11 +524,7 @@ describe('publicFeedback.service - unit tests', () => {
       const specialProjectId = 'proj-with-special-chars-$_-@!';
       const result = await getPublicFeedbackList(specialProjectId, 1, 20);
 
-      expect(mockFind).toHaveBeenCalledWith({
-        projectId: specialProjectId,
-        isFlagged: false,
-        deletedAt: null
-      });
+      expect(mockFind).toHaveBeenCalledWith(expect.objectContaining({ projectId: specialProjectId }));
       expect(result).toBeDefined();
     });
 
