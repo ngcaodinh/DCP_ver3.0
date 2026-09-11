@@ -800,9 +800,11 @@ export async function recordDonationFromTransactionHash(authenticatedUserId: str
       continue;
     }
 
-    if (!parsedLog || parsedLog.name !== 'DonationReceived') {
+    if (!parsedLog) {
       continue;
     }
+
+    if (parsedLog.name !== 'DonationReceived') continue;
 
     const parsedProjectId = parsedLog.args.projectId.toString();
     if (parsedProjectId !== normalizedProjectId) {

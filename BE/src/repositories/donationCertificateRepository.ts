@@ -20,7 +20,7 @@ export async function upsertPendingDonationCertificate(input: PendingCertificate
   if (existing) return { record: existing, created: false };
   const now = new Date();
   try {
-    const created = await DonationCertificateMongoModel.create({ ...input, transactionHash, expectedDonorAddress, certificateId: createCertificateId(input.firstObservedAt), schemaVersion: 1, issuanceStatus: 'PENDING_FINALITY', issuanceEmail: { status: 'NOT_QUEUED', attemptCount: 0 }, revocationEmail: { status: 'NOT_QUEUED', attemptCount: 0 }, finalityCheckCount: 0, nextFinalityCheckAt: now, createdAt: now, updatedAt: now });
+    const created = await DonationCertificateMongoModel.create({ ...input, transactionHash, expectedDonorAddress, certificateId: createCertificateId(input.firstObservedAt), schemaVersion: 1, issuanceStatus: 'PENDING_FINALITY', signatures: { fundIssuer: { status: 'NOT_REQUIRED', attemptCount: 0 }, implementingOrg: { status: 'NOT_REQUIRED', attemptCount: 0 } }, issuanceEmail: { status: 'NOT_QUEUED', attemptCount: 0 }, revocationEmail: { status: 'NOT_QUEUED', attemptCount: 0 }, finalityCheckCount: 0, nextFinalityCheckAt: now, createdAt: now, updatedAt: now });
     return { record: created.toObject() as DonationCertificateRecord, created: true };
   } catch (error) {
     if ((error as { code?: number }).code !== 11000) throw error;
@@ -37,8 +37,8 @@ export async function findDonationCertificateById(certificateId: string): Promis
 export async function findDonationCertificateByTransaction(chainId: number, transactionHash: string): Promise<DonationCertificateRecord | null> { return DonationCertificateMongoModel.findOne({ chainId, transactionHash: normalizeHex(transactionHash) }).lean<DonationCertificateRecord>().exec(); }
 
 /** Claim phát hành bằng CAS; snapshot chỉ được ghi duy nhất khi record còn pending. */
-export async function claimDonationCertificateIssuance(certificateId: string, snapshot: DonationCertificateSnapshot, issuedAt: Date, reverifyUntilBlock: number): Promise<DonationCertificateRecord | null> {
-  return DonationCertificateMongoModel.findOneAndUpdate({ certificateId, issuanceStatus: 'PENDING_FINALITY' }, { $set: { issuanceStatus: 'ISSUED', snapshot, issuedAt, reverifyUntilBlock, lastVerificationAt: issuedAt } }, { new: true }).lean<DonationCertificateRecord>().exec();
+export async function claimDonationCertificateIssuance(certificateId: string, snapshot: DonationCertificateSnapshot, issuedAt: Date, reverifyUntilBlock: number, implementingOrganizationId: string, signatures: NonNullable<DonationCertificateRecord['signatures']>): Promise<DonationCertificateRecord | null> {
+  return DonationCertificateMongoModel.findOneAndUpdate({ certificateId, issuanceStatus: 'PENDING_FINALITY' }, { $set: { issuanceStatus: 'ISSUED', snapshot, issuedAt, reverifyUntilBlock, lastVerificationAt: issuedAt, implementingOrganizationId, signatures } }, { new: true }).lean<DonationCertificateRecord>().exec();
 }
 
 /** Thu hồi certificate theo CAS để trạng thái REVOKED không thể tự phục hồi. */
@@ -61,7 +61,7 @@ export async function updateDonationCertificateEmailState(certificateId: string,
 
 /** Lấy bounded batch candidate cần kiểm tra finality hoặc delivery reconciliation. */
 export async function findCertificatesNeedingReconciliation(now: Date, limit: number): Promise<DonationCertificateRecord[]> {
-  return DonationCertificateMongoModel.find({ $or: [{ issuanceStatus: 'PENDING_FINALITY', nextFinalityCheckAt: { $lte: now } }, { issuanceStatus: 'ISSUED', 'issuanceEmail.status': { $in: ['NOT_QUEUED', 'RETRYING'] } }, { issuanceStatus: 'REVOKED', issuedAt: { $exists: true }, 'revocationEmail.status': { $in: ['NOT_QUEUED', 'RETRYING'] } }] }).sort({ nextFinalityCheckAt: 1 }).limit(limit).lean<DonationCertificateRecord[]>().exec();
+  return DonationCertificateMongoModel.find({ $or: [{ issuanceStatus: 'PENDING_FINALITY', nextFinalityCheckAt: { $lte: now } }, { issuanceStatus: 'ISSUED', 'issuanceEmail.status': { $in: ['NOT_QUEUED', 'RETRYING'] }, $or: [{ signatures: { $exists: false } }, { 'signatures.fundIssuer.status': 'NOT_REQUIRED', 'signatures.implementingOrg.status': 'NOT_REQUIRED' }, { 'signatures.fundIssuer.status': 'SIGNED', 'signatures.implementingOrg.status': 'SIGNED' }] }, { issuanceStatus: 'REVOKED', issuedAt: { $exists: true }, 'revocationEmail.status': { $in: ['NOT_QUEUED', 'RETRYING'] } }] }).sort({ nextFinalityCheckAt: 1 }).limit(limit).lean<DonationCertificateRecord[]>().exec();
 }
 
 /** Lấy certificate ISSUED còn trong cửa sổ reorg để đối chiếu canonical chain. */

@@ -57,6 +57,10 @@ function createCertificate(overrides: Partial<DonationCertificateRecord> = {}): 
       finalityMode: 'RPC_FINALIZED',
       confirmationsAtIssue: 12
     },
+    signatures: {
+      fundIssuer: { status: 'NOT_REQUIRED', attemptCount: 0 },
+      implementingOrg: { status: 'NOT_REQUIRED', attemptCount: 0 }
+    },
     issuedAt: new Date('2026-08-01T03:10:00.000Z'),
     createdAt: new Date('2026-08-01T03:00:00.000Z'),
     updatedAt: new Date('2026-08-01T03:10:00.000Z'),

@@ -43,6 +43,10 @@ function createCertificate(overrides: Partial<DonationCertificateRecord> = {}): 
     expectedDonorAddress: '0x1111111111111111111111111111111111111111',
     expectedAmountRaw: '1000',
     expectedIsAnonymous: false,
+    signatures: {
+      fundIssuer: { status: 'NOT_REQUIRED', attemptCount: 0 },
+      implementingOrg: { status: 'NOT_REQUIRED', attemptCount: 0 }
+    },
     firstObservedAt: new Date('2026-08-31T00:00:00.000Z'),
     issuanceStatus: 'ISSUED',
     issuanceEmail: { status: 'NOT_QUEUED', attemptCount: 0 },
@@ -100,6 +104,20 @@ describe('donationCertificateEmail.service', () => {
     expect(mocks.findUserById).not.toHaveBeenCalled();
     expect(mocks.sendEmail).not.toHaveBeenCalled();
     expect(mocks.updateDonationCertificateEmailState).not.toHaveBeenCalled();
+  });
+
+  it('không gửi email phát hành khi chứng từ mới chỉ có chữ ký DAO', async () => {
+    mocks.findDonationCertificateById.mockResolvedValue(createCertificate({
+      signatures: {
+        fundIssuer: { status: 'SIGNED', attemptCount: 1 },
+        implementingOrg: { status: 'PENDING_SIGNATURE', attemptCount: 0 }
+      }
+    }));
+
+    await expect(sendDonationCertificateIssuedEmail('DCP-2026-0123456789ABCDEF0123456789ABCDEF')).resolves.toMatchObject({ success: true });
+
+    expect(mocks.findUserById).not.toHaveBeenCalled();
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
   });
 
   it('không gửi email đính chính khi certificate chưa chuyển sang trạng thái thu hồi', async () => {

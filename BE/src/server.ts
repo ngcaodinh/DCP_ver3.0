@@ -50,6 +50,8 @@ import { startDonationCertificateWorker, stopDonationCertificateWorker } from '.
 import { startEvidencePostHocLocalizationWorker, stopEvidencePostHocLocalizationWorker } from './workers/evidencePostHocLocalizationWorker';
 import { startFieldSessionPhotoReservationRecoveryWorker, stopFieldSessionPhotoReservationRecoveryWorker } from './workers/fieldSessionPhotoReservationRecoveryWorker';
 import { sendDonationCertificateIssuedEmail, sendDonationCertificateRevokedEmail } from './services/donationCertificateEmail.service';
+import { getPdfSigningConfig } from './config/pdfSigningConfig';
+import { startCertificateSigningWorker, stopCertificateSigningWorker } from './workers/certificateSigningWorker';
 
 const logger = getLogger();
 
@@ -147,6 +149,7 @@ function startBackgroundWorkers(): void {
   startTrustScoreScheduler();
   startProjectActivationWorker();
   startDonationCertificateWorker({ sendIssuedEmail: sendDonationCertificateIssuedEmail, sendRevokedEmail: sendDonationCertificateRevokedEmail });
+  startCertificateSigningWorker();
   startEvidencePostHocLocalizationWorker();
   startFieldSessionPhotoReservationRecoveryWorker();
 }
@@ -157,6 +160,8 @@ function startBackgroundWorkers(): void {
  */
 async function startServer(): Promise<void> {
   validateCommitteeRuntimeConfiguration();
+  // Fail-closed trước khi mở kết nối: production thiếu thông tin CA không được phép nhận request.
+  getPdfSigningConfig();
   await connectToMongoDb();
   await verifyRequiredCommitteeGovernanceIndexes();
   await ensureRootAdminWallets();
@@ -213,6 +218,7 @@ async function startServer(): Promise<void> {
       await stopEventLoggerWorker();
       stopEventRetentionWorker();
       await stopDonationCertificateWorker();
+      await stopCertificateSigningWorker();
       stopEvidencePostHocLocalizationWorker();
       stopFieldSessionPhotoReservationRecoveryWorker();
     } catch (error) {

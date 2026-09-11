@@ -48,6 +48,7 @@ function createCertificateResponse(overrides: Partial<DonationCertificatePublicR
     },
     verificationUrl: 'http://localhost:3000/donations/verify/DCP-2026-0123456789ABCDEF0123456789ABCDEF',
     pdfUrl: 'http://localhost:3000/api/donations/certificates/DCP-2026-0123456789ABCDEF0123456789ABCDEF/pdf',
+    signatures: null,
     ...overrides
   };
 }
@@ -83,6 +84,23 @@ describe('DonationCertificateVerification', () => {
     render(<DonationCertificateVerification certificateId="DCP-2026-0123456789ABCDEF0123456789ABCDEF" />);
 
     expect(await screen.findByText('Đang chờ blockchain finality')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Tải PDF' })).not.toBeInTheDocument();
+  });
+
+  it('giải thích thời gian chờ ký số và không hiện nút tải khi chứng từ chưa đủ hai chữ ký', async () => {
+    mockedFetchDonationCertificate.mockResolvedValue(createCertificateResponse({
+      pdfUrl: null,
+      signatures: {
+        fundIssuer: { status: 'SIGNED', subject: 'CN=DAO', signedAt: '2026-09-01T03:10:00.000Z', tsaUsed: true },
+        implementingOrg: { status: 'PENDING_SIGNATURE', subject: null, signedAt: null, tsaUsed: null },
+        padesLevel: null,
+        pdfSha256: null
+      }
+    }));
+
+    render(<DonationCertificateVerification certificateId="DCP-2026-0123456789ABCDEF0123456789ABCDEF" />);
+
+    expect(await screen.findByText('Chứng từ đang chờ ký số.')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Tải PDF' })).not.toBeInTheDocument();
   });
 

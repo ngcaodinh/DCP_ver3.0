@@ -3,6 +3,7 @@ import { findCertificatesNeedingReconciliation, findIssuedCertificatesForReverif
 import { getDonationCertificateQueue, closeDonationCertificateQueues, enqueueDonationCertificateJob, moveDonationCertificateJobToDlq, type DonationCertificateJobData } from '../queues/donationCertificateQueue';
 import { completeDonationCertificateReverificationWindow, processDonationCertificateFinalityCheck, reverifyIssuedDonationCertificate } from '../services/donationCertificateIssuance.service';
 import { getCurrentDonationCertificateBlockNumber } from '../services/donationCertificateFinality.service';
+import { isCertificateReleasable } from '../services/signing/certificateRelease.service';
 
 const EMAIL_RETRY_DELAYS_MS = [30_000, 120_000, 300_000] as const;
 const RECONCILIATION_INTERVAL_MS = 60_000;
@@ -32,7 +33,7 @@ async function reconcileDonationCertificates(): Promise<void> {
   ]);
   for (const record of records) {
     if (record.issuanceStatus === 'PENDING_FINALITY') await enqueueDonationCertificateJob({ kind: 'VERIFY_AND_ISSUE', certificateId: record.certificateId, checkSequence: record.finalityCheckCount + 1 }, 0);
-    if (record.issuanceStatus === 'ISSUED' && ['NOT_QUEUED', 'RETRYING'].includes(record.issuanceEmail.status)) await enqueueDonationCertificateJob({ kind: 'SEND_ISSUED_EMAIL', certificateId: record.certificateId, attemptNumber: getNextEmailAttempt(record.issuanceEmail.attemptCount) }, 0);
+    if (record.issuanceStatus === 'ISSUED' && isCertificateReleasable(record) && ['NOT_QUEUED', 'RETRYING'].includes(record.issuanceEmail.status)) await enqueueDonationCertificateJob({ kind: 'SEND_ISSUED_EMAIL', certificateId: record.certificateId, attemptNumber: getNextEmailAttempt(record.issuanceEmail.attemptCount) }, 0);
     if (record.issuanceStatus === 'REVOKED' && record.issuedAt && ['NOT_QUEUED', 'RETRYING'].includes(record.revocationEmail.status)) await enqueueDonationCertificateJob({ kind: 'SEND_REVOKED_EMAIL', certificateId: record.certificateId, attemptNumber: getNextEmailAttempt(record.revocationEmail.attemptCount) }, 0);
   }
   if (currentBlockNumber === null) return;

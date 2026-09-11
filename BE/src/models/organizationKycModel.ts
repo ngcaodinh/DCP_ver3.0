@@ -45,6 +45,16 @@ export type OrganizationKycSubmission = {
     accountHolderName: string;
     branchName: string | null;
   } | null;
+  signingCredential?: {
+    provider: 'VNPT_SMARTCA';
+    userId: string;
+    serialNumber?: string;
+    certSubject: string;
+    validUntil: Date;
+    signerUserId: string;
+    registeredBy: string;
+    registeredAt: Date;
+  } | null;
   files: OrganizationKycFile[];
 };
 
@@ -84,6 +94,16 @@ const organizationKycSubmissionSchema = new Schema<OrganizationKycSubmission>({
     bankAccountNumber: { type: String, required: false },
     accountHolderName: { type: String, required: false },
     branchName: { type: String, default: null }
+  },
+  signingCredential: {
+    provider: { type: String, enum: ['VNPT_SMARTCA'] },
+    userId: String,
+    serialNumber: String,
+    certSubject: String,
+    validUntil: Date,
+    signerUserId: String,
+    registeredBy: String,
+    registeredAt: Date
   },
   files: { type: [organizationKycFileSchema], required: true }
 });

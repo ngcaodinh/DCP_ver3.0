@@ -3,6 +3,7 @@ import { findDonationCertificateById, updateDonationCertificateEmailState } from
 import { getDonationCertificateConfig } from '../config/donationCertificateConfig';
 import { sendEmail } from './email.service';
 import type { DeliveryResult } from './types/delivery.types';
+import { isCertificateReleasable } from './signing/certificateRelease.service';
 
 const CERTIFICATE_PAYMENT_METHOD = 'Chuyển khoản ngân hàng';
 const CERTIFICATE_CURRENCY_CODE = 'VNĐ';
@@ -31,6 +32,8 @@ async function sendCertificateEmail(certificateId: string, emailKind: 'ISSUANCE'
   if (!certificate?.snapshot) return { success: false, channel: 'EMAIL', errorMessage: 'CERTIFICATE_NOT_ISSUED', retryable: false };
   // Trạng thái được kiểm tra lại khi worker chạy để không gửi email phát hành sau reorg/thu hồi.
   if (emailKind === 'ISSUANCE' && certificate.issuanceStatus !== 'ISSUED') return { success: true, channel: 'EMAIL' };
+  // Đây là chốt chặn chiều sâu: job lọt queue trước khi đủ hai chữ ký là no-op, không retry vô ích.
+  if (emailKind === 'ISSUANCE' && !isCertificateReleasable(certificate)) return { success: true, channel: 'EMAIL' };
   if (emailKind === 'REVOCATION' && certificate.issuanceStatus !== 'REVOKED') return { success: true, channel: 'EMAIL' };
   const user = await findUserById(certificate.donorUserId);
   if (!user) return { success: false, channel: 'EMAIL', errorMessage: 'USER_NOT_FOUND', retryable: false };

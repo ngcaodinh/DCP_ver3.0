@@ -2,6 +2,7 @@ import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 import { existsSync } from 'node:fs';
 import { getDonationCertificateConfig } from '../config/donationCertificateConfig';
+import { getPdfSigningConfig } from '../config/pdfSigningConfig';
 import type { DonationCertificateRecord } from '../models/donationCertificateModel';
 
 const PAGE_MARGIN = 42;
@@ -563,25 +564,33 @@ function drawCertificateSignatures(document: PDFKit.PDFDocument, organizationNam
   const leftColumnX = PAGE_MARGIN;
   const rightColumnX = PAGE_MARGIN + columnWidth + gridGap + centerColumnWidth + gridGap;
   document.fillColor(INK_MUTED);
-  drawCertificateText(document, 'XÁC NHẬN HỆ THỐNG DCP', leftColumnX, y, 7.5, 'bold', { width: columnWidth, align: 'center' });
-  drawCertificateText(document, 'ĐƠN VỊ TIẾP NHẬN', rightColumnX, y, 7.5, 'bold', { width: columnWidth, align: 'center' });
-  drawCertificateText(document, 'Nền tảng minh bạch đóng góp', leftColumnX, y + 14, 7, 'regular', { width: columnWidth, align: 'center' });
-  drawCertificateText(document, organizationName, rightColumnX, y + 14, 7, 'regular', { width: columnWidth, align: 'center' });
-  document.fillColor(TEAL_PRIMARY);
-  const signatureTextY = y + 20;
-  drawCertificateScriptText(document, 'DCP', leftColumnX, signatureTextY, 19.5, { width: columnWidth, align: 'center', lineBreak: false });
-  document.fillColor(GOLD_DARK);
-  // Segoe Script không có đủ glyph tiếng Việt; dùng serif italic có subset
-  // Unicode đầy đủ cho chữ ký bên phải để tuyệt đối không sinh ô vuông.
-  drawCertificateSerifText(document, 'Xác nhận', rightColumnX, signatureTextY, 19.5, 'italic', { width: columnWidth, align: 'center', lineBreak: false, fallbackWeight: 'italic' });
+    drawCertificateText(document, 'ĐƠN VỊ PHÁT HÀNH CHỨNG TỪ', leftColumnX, y, 7.5, 'bold', { width: columnWidth, align: 'center' });
+    drawCertificateText(document, 'ĐƠN VỊ THỰC HIỆN DỰ ÁN XÁC NHẬN', rightColumnX, y, 7.5, 'bold', { width: columnWidth, align: 'center' });
+    drawCertificateText(document, 'Chữ ký số được nhúng trong tài liệu', leftColumnX, y + 14, 7, 'regular', { width: columnWidth, align: 'center' });
+    drawCertificateText(document, organizationName, rightColumnX, y + 14, 7, 'regular', { width: columnWidth, align: 'center' });
+    document.fillColor(INK_MUTED);
+    drawCertificateText(document, 'Ký số PAdES sau khi phát hành', leftColumnX, y + 30, 7, 'italic', { width: columnWidth, align: 'center', lineBreak: false });
+    drawCertificateText(document, 'Ký số PAdES sau đơn vị phát hành', rightColumnX, y + 30, 7, 'italic', { width: columnWidth, align: 'center', lineBreak: false });
   document.lineWidth(0.6).strokeColor('#CBD5E1')
     .moveTo(leftColumnX + 15, y + 46).lineTo(leftColumnX + columnWidth - 15, y + 46)
     .moveTo(rightColumnX + 15, y + 46).lineTo(rightColumnX + columnWidth - 15, y + 46)
     .stroke();
   document.fillColor(INK_MUTED);
-  drawCertificateText(document, 'Đại diện nền tảng', leftColumnX, y + 49, 6.5, 'regular', { width: columnWidth, align: 'center', lineBreak: false });
-  drawCertificateText(document, 'Đại diện đơn vị', rightColumnX, y + 49, 6.5, 'regular', { width: columnWidth, align: 'center', lineBreak: false });
+    drawCertificateText(document, 'DAO — bên nhận đóng góp', leftColumnX, y + 49, 6.5, 'regular', { width: columnWidth, align: 'center', lineBreak: false });
+    drawCertificateText(document, 'Không phải bên phát hành chứng từ', rightColumnX, y + 49, 6.5, 'regular', { width: columnWidth, align: 'center', lineBreak: false });
   drawDigitalSeal(document, width / 2, y + 31);
+}
+
+/** Banner không thể tắt ở DEMO để không ai nhầm chứng thư tự tạo với CA công cộng. */
+function drawDemoSigningBanner(document: PDFKit.PDFDocument, width: number): void {
+  const config = getPdfSigningConfig();
+  if (!config.enabled || config.mode !== 'DEMO') return;
+  const text = '⚠ MÔI TRƯỜNG THỬ NGHIỆM — Chứng thư tự tạo, KHÔNG có giá trị pháp lý và KHÔNG dùng để kê khai thuế.';
+  document.save();
+  document.roundedRect(PAGE_MARGIN, 22, width - PAGE_MARGIN * 2, 18, 4).fillAndStroke('#FEF2F2', '#FCA5A5');
+  document.fillColor('#991B1B');
+  drawCertificateText(document, text, PAGE_MARGIN + 7, 27, 6.1, 'bold', { width: width - PAGE_MARGIN * 2 - 14, align: 'center', lineBreak: false });
+  document.restore();
 }
 
 /** Vẽ header chứng nhận gồm badge nền tảng, dòng xác nhận và tiêu đề giống bố cục HTML. */
@@ -611,14 +620,15 @@ function drawCertificatePage(document: PDFKit.PDFDocument, certificate: Donation
   const donationReference = snapshot.transactionHash.length > 24
     ? `${snapshot.transactionHash.slice(0, 10)}...${snapshot.transactionHash.slice(-8)}`
     : snapshot.transactionHash;
-  drawCertificateFrame(
+    drawCertificateFrame(
     document,
     certificate.certificateId,
     1,
     true,
     `Tra cứu thông tin đóng góp tại: ${verificationUrl}`,
     'Trang 1 / 2 · Bản ghi kỹ thuật on-chain, nếu có, chỉ hỗ trợ kiểm tra tính toàn vẹn dữ liệu'
-  );
+    );
+    drawDemoSigningBanner(document, width);
   drawSecurityWatermark(document, 'DCP · DONATION RECORD', 'TRANSPARENT GIVING · DATA INTEGRITY', {
     // Vùng guilloche của HTML chiếm gần toàn bộ chiều rộng phần nội dung khi xem bản in.
     ringDiameter: 500,
@@ -715,16 +725,17 @@ function drawReceiptRow(document: PDFKit.PDFDocument, label: string, value: stri
 }
 
 /** Render trang biên lai đối soát có đủ snapshot receipt và khung bảo mật theo mẫu HTML. */
-function drawReceiptPage(document: PDFKit.PDFDocument, certificate: DonationCertificateRecord, verificationUrl: string): void {
+  function drawReceiptPage(document: PDFKit.PDFDocument, certificate: DonationCertificateRecord, verificationUrl: string): void {
   const snapshot = certificate.snapshot!;
-  drawCertificateFrame(
+    drawCertificateFrame(
     document,
     certificate.certificateId,
     2,
     false,
     `Mã xác nhận: ${certificate.certificateId}`,
     `Trang 2 / 2 · Tra cứu trực tuyến tại ${verificationUrl}`
-  );
+    );
+    drawDemoSigningBanner(document, document.page.width);
   drawSecurityWatermark(document, 'DCP · TRANSPARENT GIVING', 'DONATION STATUS & DATA INTEGRITY', {
     ringDiameter: 430,
     ringOpacity: 0.055,

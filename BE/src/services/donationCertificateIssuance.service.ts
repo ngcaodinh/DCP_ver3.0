@@ -3,6 +3,9 @@ import type { DonationCertificateFinalityMode, DonationCertificateRecord } from 
 import { claimDonationCertificateIssuance, findDonationCertificateById, markDonationCertificateBlocked, markDonationCertificateRevoked, markDonationCertificateReverificationCompleted, markDonationCertificateVerified, scheduleDonationCertificateFinalityCheck, switchDonationCertificateToConfirmationFallback, upsertPendingDonationCertificate } from '../repositories/donationCertificateRepository';
 import { enqueueDonationCertificateJob } from '../queues/donationCertificateQueue';
 import { verifyDonationCertificateFinality } from './donationCertificateFinality.service';
+import { getPdfSigningConfig } from '../config/pdfSigningConfig';
+import { findProjectById } from '../repositories/projectRepository';
+import { isCertificateReleasable } from './signing/certificateRelease.service';
 
 export interface DonationCertificateReference { certificateId: string; issuanceStatus: 'PENDING_FINALITY' | 'ISSUED' | 'REVOKED' | 'BLOCKED'; finalityMode: DonationCertificateFinalityMode; fallbackConfirmations: 12; verificationUrl: string; }
 
@@ -29,8 +32,19 @@ export async function processDonationCertificateFinalityCheck(certificateId: str
   if (verdict.status === 'FINALIZED_TAG_UNSUPPORTED') { const switched = certificate.allowConfirmationFallback ? await switchDonationCertificateToConfirmationFallback(certificateId) : null; if (switched) { await enqueueDonationCertificateJob({ kind: 'VERIFY_AND_ISSUE', certificateId, checkSequence: certificate.finalityCheckCount + 2 }, 0); return 'PENDING'; } await markDonationCertificateBlocked(certificateId, 'INVALID_CONFIGURATION', new Date()); return 'BLOCKED'; }
   if (verdict.status === 'BLOCKED') { await markDonationCertificateBlocked(certificateId, verdict.reasonCode, new Date()); return 'BLOCKED'; }
   if (verdict.status === 'REVOKED') { await markDonationCertificateRevoked(certificateId, verdict.reasonCode, new Date()); return 'REVOKED'; }
-  const issued = await claimDonationCertificateIssuance(certificateId, verdict.snapshot, new Date(), verdict.snapshot.blockNumber + 256);
-  if (issued) await enqueueDonationCertificateJob({ kind: 'SEND_ISSUED_EMAIL', certificateId, attemptNumber: 1 }, 0);
+  const project = await findProjectById(verdict.snapshot.projectId);
+  if (!project?.organizationId) {
+    await markDonationCertificateBlocked(certificateId, 'ORGANIZATION_NOT_FOUND', new Date());
+    return 'BLOCKED';
+  }
+  const issuedAt = new Date();
+  const signingConfig = getPdfSigningConfig();
+  const signingRequired = signingConfig.enabled && issuedAt >= signingConfig.startAt;
+  const signatures = signingRequired
+    ? { fundIssuer: { status: 'PENDING_SIGNATURE' as const, attemptCount: 0, signerKey: 'DAO' }, implementingOrg: { status: 'PENDING_SIGNATURE' as const, attemptCount: 0, signerKey: project.organizationId }, providerMode: signingConfig.mode }
+    : { fundIssuer: { status: 'NOT_REQUIRED' as const, attemptCount: 0 }, implementingOrg: { status: 'NOT_REQUIRED' as const, attemptCount: 0 } };
+  const issued = await claimDonationCertificateIssuance(certificateId, verdict.snapshot, issuedAt, verdict.snapshot.blockNumber + 256, project.organizationId, signatures);
+  if (issued && isCertificateReleasable(issued)) await enqueueDonationCertificateJob({ kind: 'SEND_ISSUED_EMAIL', certificateId, attemptNumber: 1 }, 0);
   return 'ISSUED';
 }
 

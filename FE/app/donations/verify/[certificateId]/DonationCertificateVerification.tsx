@@ -256,6 +256,8 @@ export default function DonationCertificateVerification({ certificateId }: { cer
   const vndEquivalentFormatted = certificate.certificate?.vndEquivalent
     ? Number(certificate.certificate.vndEquivalent).toLocaleString('vi-VN')
     : amountFormatted;
+  const isAwaitingDigitalSignature = Boolean(certificate.signatures && !certificate.pdfUrl
+    && (certificate.signatures.fundIssuer.status !== 'NOT_REQUIRED' || certificate.signatures.implementingOrg.status !== 'NOT_REQUIRED'));
 
   return (
     <main className="min-h-screen bg-[#F8FAFB] text-[#0D1117] relative flex flex-col justify-between selection:bg-[#0E7C6B]/20">
@@ -337,6 +339,27 @@ export default function DonationCertificateVerification({ certificateId }: { cer
             )}
           </div>
         </div>
+
+        {isAwaitingDigitalSignature && (
+          <section className="mb-6 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-950" role="status">
+            <p className="font-semibold">Chứng từ đang chờ ký số.</p>
+            <p className="mt-1 text-sm">Bản có chữ ký sẽ được gửi qua email trong vòng 24 giờ. Bạn chưa thể tải PDF trước khi đủ chữ ký của quỹ và đơn vị thực hiện dự án.</p>
+          </section>
+        )}
+
+        {certificate.signatures && (
+          <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Bằng chứng chữ ký số">
+            <h2 className="text-base font-bold text-slate-900">Bằng chứng chữ ký số</h2>
+            <p className="mt-1 text-sm text-slate-600">{certificate.signatures.fundIssuer.status === 'NOT_REQUIRED' && certificate.signatures.implementingOrg.status === 'NOT_REQUIRED' ? 'Chứng từ này được phát hành trước khi hệ thống áp dụng chữ ký số.' : `Mức PAdES: ${certificate.signatures.padesLevel ?? 'chưa xác minh'}`}</p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {([
+                ['DAO phát hành', certificate.signatures.fundIssuer],
+                ['Đơn vị thực hiện dự án', certificate.signatures.implementingOrg]
+              ] as const).map(([label, signature]) => <div key={label} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm"><p className="font-semibold text-slate-800">{label}: {signature.status}</p><p className="mt-1 break-all text-slate-600">{signature.subject ?? 'Chưa có chủ thể chứng thư'}</p><p className="mt-1 text-slate-500">{signature.signedAt ? new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(signature.signedAt)) : 'Chưa ký'} · TSA: {signature.tsaUsed ? 'Có' : 'Không'}</p></div>)}
+            </div>
+            {certificate.signatures.pdfSha256 && <div className="mt-4 rounded-xl border border-slate-200 p-3"><p className="text-xs font-semibold text-slate-600">SHA-256 của PDF đã ký</p><p className="mt-1 break-all font-mono text-xs text-slate-900">{certificate.signatures.pdfSha256}</p></div>}
+          </section>
+        )}
 
         {/* KHỐI CHỨNG NHẬN TRI ÂN NGHỆ THUẬT (Visual Certificate Card) */}
         {certificate.certificate && (

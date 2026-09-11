@@ -109,4 +109,24 @@ describe('donationCertificateWorker startup gate', () => {
 
     expect(mocks.completeDonationCertificateReverificationWindow).toHaveBeenCalledWith('DCP-2026-EXPIRED');
   });
+
+  it('không enqueue email khi reconciliation gặp chứng từ mới chỉ có chữ ký DAO', async () => {
+    mocks.findCertificatesNeedingReconciliation.mockResolvedValue([{
+      certificateId: 'DCP-2026-PARTIAL',
+      issuanceStatus: 'ISSUED',
+      issuanceEmail: { status: 'NOT_QUEUED', attemptCount: 0 },
+      signatures: {
+        fundIssuer: { status: 'SIGNED', attemptCount: 1 },
+        implementingOrg: { status: 'PENDING_SIGNATURE', attemptCount: 0 }
+      }
+    }]);
+
+    startDonationCertificateWorker({ sendIssuedEmail: vi.fn(), sendRevokedEmail: vi.fn() });
+    await vi.waitFor(() => expect(mocks.findCertificatesNeedingReconciliation).toHaveBeenCalled());
+
+    expect(mocks.enqueueDonationCertificateJob).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'SEND_ISSUED_EMAIL' }),
+      expect.any(Number)
+    );
+  });
 });

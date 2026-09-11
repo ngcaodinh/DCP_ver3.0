@@ -46,6 +46,7 @@ import { validateFeedbackSubmissionTicketConfig } from './utils/feedbackSubmissi
 import { validatePublicFeedbackRuntimeConfig } from './config/publicFeedbackRuntimeConfig';
 import { validateFoundationKycRuntimeConfig } from './config/foundationKycRuntimeConfig';
 import { createAuthenticationMiddleware } from './middleware/authenticationMiddleware';
+import { createCertificateSigningRoutes } from './routes/certificateSigning.routes';
 
 const application = express();
 const PUBLIC_FEEDBACK_SUBMISSION_BODY_LIMIT = '32kb';
@@ -205,6 +206,7 @@ function registerRoutes(): void {
   application.use('/api/tiles', createTileProxyRoutes()); // [A-NEW3 fix] Tile proxy để tránh lộ GPS ra third-party
   application.use('/api/location-search', createLocationSearchRoutes());
   application.use('/api/trust-score', createTrustScoreRoutes());
+  application.use('/api/certificates/signing', createCertificateSigningRoutes());
   application.use('/api/test/synthetic-e2e', createSyntheticE2eRoutes());
   application.use(API_GUEST_PREFIX, createGuestRoutes());
 }

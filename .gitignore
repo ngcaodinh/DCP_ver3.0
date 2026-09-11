@@ -51,6 +51,9 @@ FE/.turbo/
 BE/dist/
 BE/build/
 BE/coverage/
+BE/.runtime/
+*.p12
+*.key
 
 # =========================
 # Blockchain (Hardhat)

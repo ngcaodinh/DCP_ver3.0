@@ -41,6 +41,29 @@ services:
       retries: 5
     logging: *default-logging
 
+  pdf-signing-sidecar:
+    image: ghcr.io/ngcaodinh/dcp-pdf-signing-sidecar:latest
+    container_name: dcp-pdf-signing-sidecar
+    restart: unless-stopped
+    mem_limit: 384m
+    env_file:
+      - /opt/dcp/env/backend.env
+    environment:
+      PORT: 8080
+      DEMO_SIGNING_P12_PATH_DAO: /run/secrets/pdf-signing/dao.p12
+      DEMO_SIGNING_P12_PATH_ORG: /run/secrets/pdf-signing/org.p12
+    volumes:
+      - ${PDF_SIGNING_SIDECAR_CREDENTIAL_DIR:-/opt/dcp/secrets/pdf-signing}:/run/secrets/pdf-signing:ro
+    networks:
+      - dcp_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/health | grep -q '\"ok\":true'"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+
   backend:
     image: ghcr.io/ngcaodinh/dcp-backend:latest
     container_name: dcp-backend

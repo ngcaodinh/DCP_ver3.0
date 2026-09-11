@@ -33,6 +33,10 @@ function createCertificate(overrides: Partial<DonationCertificateRecord> = {}): 
     expectedDonorAddress: '0x1111111111111111111111111111111111111111',
     expectedAmountRaw: '1000',
     expectedIsAnonymous: false,
+    signatures: {
+      fundIssuer: { status: 'NOT_REQUIRED', attemptCount: 0 },
+      implementingOrg: { status: 'NOT_REQUIRED', attemptCount: 0 }
+    },
     firstObservedAt: new Date('2026-08-31T00:00:00.000Z'),
     issuanceStatus: 'ISSUED',
     issuanceEmail: { status: 'SENT', attemptCount: 1 },
@@ -126,5 +130,20 @@ describe('donationCertificatePublic.service', () => {
 
     expect(result?.verificationStatus).toBe('REVOKED');
     expect(mocks.findDonationCertificateById).toHaveBeenCalledTimes(2);
+  });
+
+  it('không phát pdfUrl ra public khi chứng từ chưa đủ hai chữ ký', async () => {
+    mocks.findDonationCertificateById.mockResolvedValue(createCertificate({
+      signatures: {
+        fundIssuer: { status: 'SIGNED', attemptCount: 1 },
+        implementingOrg: { status: 'PENDING_SIGNATURE', attemptCount: 0 }
+      }
+    }));
+
+    const result = await getPublicDonationCertificate(CERTIFICATE_ID);
+
+    expect(result?.pdfUrl).toBeNull();
+    expect(result?.signatures?.fundIssuer.status).toBe('SIGNED');
+    expect(result?.signatures?.implementingOrg.status).toBe('PENDING_SIGNATURE');
   });
 });
