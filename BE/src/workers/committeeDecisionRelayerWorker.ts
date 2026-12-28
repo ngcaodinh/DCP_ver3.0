@@ -43,6 +43,7 @@ import {
   ensureExecutiveCommitteeRosterReady
 } from '../services/disbursementCommitteeVoting.service';
 import { createUserNotification } from '../services/notificationService';
+import { relayExecutorDisbursementDecision } from '../services/disbursementExecutorRelay.service';
 
 const logger = getLogger();
 const RELAYER_LOCK_NAME = 'committee-governance-decision-relayer';
@@ -208,6 +209,11 @@ async function relayCandidate(
   candidate: RelayerCandidate,
   assertLeaseIsValid: () => Promise<void>
 ): Promise<'RECORDED' | 'ALREADY_RECORDED' | 'WAITING_SIGNATURES' | 'NEEDS_RESIGN'> {
+  if (candidate.kind === 'DISBURSEMENT' && process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) {
+    return relayExecutorDisbursementDecision({ requestId: candidate.businessId, approved: candidate.approved,
+      reasonHash: getCommitteeDecisionReasonHash(candidate.kind, candidate.businessId, candidate.approved),
+      selection: candidate.signatureSelection, assertLeaseIsValid, markRecorded: candidate.markRecorded });
+  }
   if (candidate.signatureSelection.status !== 'READY') return candidate.signatureSelection.status;
   const subjectId = getCommitteeDecisionSubjectId(candidate.kind, candidate.businessId);
   const decisionKey = getDecisionKey(candidate.kind, subjectId);

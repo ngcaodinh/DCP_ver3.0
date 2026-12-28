@@ -119,4 +119,26 @@ describe('migrateCommitteeGovernanceIndexes', () => {
       collection: 'technical_signer_execution_locks', key: { lockName: 1 }, options: { unique: true }
     })).rejects.toThrow(/lockName_1/);
   });
+
+  it.each([{ sparse: true }, { partialFilterExpression: { lockName: 'disbursement-service-signers' } }, { expireAfterSeconds: 0 }])(
+    'không báo migration thành công khi index có option ngoài spec %j', async options => {
+      vi.spyOn(mongoose.connection, 'collection').mockReturnValue({ createIndex: vi.fn().mockResolvedValue('lockName_1'),
+        indexes: vi.fn().mockResolvedValue([{ name: 'lockName_1', key: { lockName: 1 }, unique: true, ...options }]) } as never);
+      await expect(migration.ensureIndex(migration.INDEXES[0])).rejects.toThrow();
+    }
+  );
+
+  it('index TTL phụ trên khóa làm migration dừng mà không xóa index hoặc document', async () => {
+    const collection = mongoose.connection.collection('technical_signer_execution_locks');
+    await collection.insertOne({ lockName: 'treasury-reconciliation:test', fencingToken: 42, leaseExpiresAt: new Date(Date.now() + 3600000) });
+    await collection.createIndex({ leaseExpiresAt: 1 }, { expireAfterSeconds: 0 });
+    try {
+      await expect(migration.ensureIndex(migration.INDEXES[0])).rejects.toThrow('phải giữ fencing token');
+      expect(await collection.findOne({ lockName: 'treasury-reconciliation:test' })).toMatchObject({ fencingToken: 42 });
+      expect((await collection.indexes()).some(index => index.name === 'leaseExpiresAt_1')).toBe(true);
+    } finally {
+      // Chỉ dọn index fixture trong MongoMemoryServer riêng của suite.
+      await collection.dropIndex('leaseExpiresAt_1');
+    }
+  });
 });

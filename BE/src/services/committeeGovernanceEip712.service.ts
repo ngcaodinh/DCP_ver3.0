@@ -7,6 +7,8 @@ import {
   findCommitteeVoteSigningRequest
 } from '../models/committeeVoteSigningRequestModel';
 import { ApplicationError } from '../utils/applicationError';
+import { findDisbursementByRequestId } from '../models/disbursementModel';
+import { assertExecutorRecordScope, getDisbursementExecutorContext, getExecutorDisbursementSubjectId } from './disbursementExecutorChain.service';
 
 export type CommitteeDecisionKind = 'DISBURSEMENT' | 'ARBITRATION';
 export type CommitteeVoteDecision = 'APPROVE' | 'REJECT' | 'UPHOLD_PROJECT' | 'REJECT_PROJECT';
@@ -30,7 +32,7 @@ const VOTE_TYPES: Record<string, TypedDataField[]> = {
 
 export interface CommitteeVoteSignaturePayload {
   signingRequestId: string;
-  domain: { name: 'CommitteeGovernance'; version: '1'; chainId: number; verifyingContract: string };
+  domain: { name: 'CommitteeGovernance' | 'DisbursementExecutor'; version: '1'; chainId: number; verifyingContract: string };
   types: Record<string, TypedDataField[]>;
   value: {
     kind: number;
@@ -95,6 +97,20 @@ function isApprovedDecision(decision: CommitteeVoteDecision): boolean {
   return decision === 'APPROVE' || decision === 'UPHOLD_PROJECT';
 }
 
+/** Chọn domain theo hợp đồng thực thi; hồ sơ Executor không bao giờ ký vào Governance cũ. */
+async function resolveCommitteeVoteTarget(kind: CommitteeDecisionKind, businessId: string, config: NonNullable<Awaited<ReturnType<typeof getCommitteeGovernanceConfig>>>): Promise<{ domain: CommitteeVoteSignaturePayload['domain']; subjectId: string }> {
+  if (kind === 'DISBURSEMENT' && process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) {
+    const record = await findDisbursementByRequestId(businessId);
+    if (record?.executorAddress) {
+      const executor = await getDisbursementExecutorContext();
+      assertExecutorRecordScope(record, executor);
+      return { domain: { name: 'DisbursementExecutor', version: '1', chainId: executor.chainId, verifyingContract: executor.address }, subjectId: getExecutorDisbursementSubjectId(record.onChainRequestId) };
+    }
+    if (process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) throw new ApplicationError('Hồ sơ cũ chưa được chuyển sang Executor.', 409, 'CHAIN_BINDING_MISMATCH');
+  }
+  return { domain: { name: 'CommitteeGovernance', version: '1', chainId: config.chainId, verifyingContract: config.contractAddress }, subjectId: getCommitteeDecisionSubjectId(kind, businessId) };
+}
+
 /** Tạo payload ngắn hạn ở server để frontend không tự chọn epoch/domain/subject và không thể ký sai chain. */
 export async function prepareCommitteeVoteSignature(
   kind: CommitteeDecisionKind,
@@ -109,7 +125,7 @@ export async function prepareCommitteeVoteSignature(
   const contract = new Contract(config.contractAddress, COMMITTEE_GOVERNANCE_READ_ABI, config.provider);
   const committeeEpoch = await contract.committeeEpoch() as bigint;
   const approved = isApprovedDecision(decision);
-  const subjectId = getCommitteeDecisionSubjectId(kind, businessId);
+  const { subjectId, domain } = await resolveCommitteeVoteTarget(kind, businessId, config);
   const reasonHash = getCommitteeDecisionReasonHash(kind, businessId, approved);
   const reasonCommitment = keccak256(toUtf8Bytes(reason.trim()));
   // Nonce mang commitment của lý do trong audit request để chữ ký luôn gắn đúng nội dung người dùng đã xem.
@@ -121,13 +137,16 @@ export async function prepareCommitteeVoteSignature(
     voterUserId,
     decision,
     reasonCommitment,
+    chainId: domain.chainId,
+    verifyingContract: domain.verifyingContract.toLowerCase(),
+    domainName: domain.name,
     committeeEpoch: committeeEpoch.toString(),
     nonce: nonce.toString(),
     deadline: new Date(Number(deadline) * 1000)
   });
   return {
     signingRequestId: signingRequest.signingRequestId,
-    domain: { name: 'CommitteeGovernance', version: '1', chainId: config.chainId, verifyingContract: config.contractAddress },
+    domain,
     types: VOTE_TYPES,
     value: {
       kind: toContractDecisionKind(kind), subjectId, approved, reasonHash,
@@ -156,7 +175,8 @@ export async function verifyCommitteeVoteSignature(input: {
     throw new ApplicationError('Yêu cầu ký EIP-712 không tồn tại, đã được dùng hoặc đã hết hạn. Vui lòng ký lại.', 409, 'CONFLICT');
   }
   const approved = isApprovedDecision(input.decision);
-  const expectedSubjectId = getCommitteeDecisionSubjectId(input.kind, input.businessId);
+  const { subjectId: expectedSubjectId, domain } = await resolveCommitteeVoteTarget(input.kind, input.businessId, config);
+  if (signingRequest.domainName && (signingRequest.domainName !== domain.name || signingRequest.chainId !== domain.chainId || signingRequest.verifyingContract !== domain.verifyingContract.toLowerCase())) throw new ApplicationError('Phạm vi chain/domain đã thay đổi; cần ký lại.', 409, 'CHAIN_BINDING_MISMATCH');
   const expectedReasonHash = getCommitteeDecisionReasonHash(input.kind, input.businessId, approved);
   const expectedReasonCommitment = keccak256(toUtf8Bytes(input.reason.trim()));
   const deadline = BigInt(Math.floor(signingRequest.deadline.getTime() / 1000));
@@ -173,7 +193,6 @@ export async function verifyCommitteeVoteSignature(input: {
   if (nonce < 0n || committeeEpoch < 1n) throw new ApplicationError('Nonce hoặc committee epoch trong chữ ký không hợp lệ.', 400, 'VALIDATION_ERROR');
   const currentEpoch = await new Contract(config.contractAddress, COMMITTEE_GOVERNANCE_READ_ABI, config.provider).committeeEpoch() as bigint;
   if (currentEpoch !== committeeEpoch) throw new ApplicationError('Roster Ủy ban đã đổi; vui lòng tải lại và ký lại quyết định.', 409, 'CONFLICT');
-  const domain = { name: 'CommitteeGovernance' as const, version: '1' as const, chainId: config.chainId, verifyingContract: config.contractAddress };
   const typedValue = { kind: toContractDecisionKind(input.kind), subjectId: expectedSubjectId, approved, reasonHash: expectedReasonHash, committeeEpoch, nonce, deadline };
   const signedPayloadHash = TypedDataEncoder.hash(domain, VOTE_TYPES, typedValue);
   const expectedWallet = getAddress(input.expectedWalletAddress);

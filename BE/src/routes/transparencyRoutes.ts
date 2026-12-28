@@ -1,5 +1,7 @@
 import { Router } from 'express';
-import { handleGetFoundationKycStatus, handleGetPendingActivationProjectDetail, handleGetPendingActivationProjects, handleGetPublicFieldReport, handleGetUnifiedTimeline } from '../controllers/transparencyController';
+import { handleGetTreasuryReconciliation } from '../controllers/treasuryTransparencyController';
+import { handleGetDisbursementQueueTransparency, handleGetDisbursementQueueBypasses } from '../controllers/disbursementQueueTransparencyController';
+import { handleGetEmergencyVaultTransparency, handleGetFoundationKycStatus, handleGetPendingActivationProjectDetail, handleGetPendingActivationProjects, handleGetPublicFieldReport, handleGetUnifiedTimeline } from '../controllers/transparencyController';
 import { createRateLimitMiddleware } from '../middleware/rateLimitMiddleware';
 
 /**
@@ -41,6 +43,10 @@ export function createTransparencyRoutes(): Router {
   });
 
   router.get('/foundation-kyc-status', foundationKycStatusRateLimit, handleGetFoundationKycStatus);
+  router.get('/disbursement-queue', foundationKycStatusRateLimit, handleGetDisbursementQueueTransparency);
+  router.get('/disbursement-queue/exceptions/:exceptionId/bypasses', foundationKycStatusRateLimit, handleGetDisbursementQueueBypasses);
+  router.get('/emergency-vault', createRateLimitMiddleware(30, 60 * 1000, { bucketName: 'transparency:emergency-vault' }), handleGetEmergencyVaultTransparency);
+  router.get('/treasury-reconciliation', createRateLimitMiddleware(30, 60 * 1000, { bucketName: 'transparency:treasury-reconciliation' }), handleGetTreasuryReconciliation);
   router.get('/pending-activation-projects', createRateLimitMiddleware(60, 60 * 1000, { bucketName: 'transparency:pending-activation' }), handleGetPendingActivationProjects);
   router.get('/pending-activation-projects/:projectId', createRateLimitMiddleware(60, 60 * 1000, { bucketName: 'transparency:pending-activation' }), handleGetPendingActivationProjectDetail);
   router.get('/field-reports', createRateLimitMiddleware(60, 60 * 1000, { bucketName: 'transparency:field-reports' }), handleGetPublicFieldReport);

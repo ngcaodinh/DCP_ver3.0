@@ -38,6 +38,7 @@ const applicationRouteModules: ReadonlyArray<readonly [string, string]> = [
 ];
 
 const authControllerHandlerNames = [
+  'handleGetGoogleClientConfiguration',
   'handleGetCurrentUserProfile',
   'handleGetFoundationOrganizationKycSubmissions',
   'handleGetMyActiveSessions',

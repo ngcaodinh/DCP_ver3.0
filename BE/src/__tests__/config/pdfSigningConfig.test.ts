@@ -37,6 +37,20 @@ describe('getPdfSigningConfig', () => {
     expect(() => getPdfSigningConfig()).toThrow('VNPT_SMARTCA_BASE_URL');
   });
 
+  it('production có đủ cấu hình vẫn bị chặn vì chưa có provider ký số và TSA được triển khai', () => {
+    setDemoEnvironment({
+      PDF_SIGNING_MODE: 'PRODUCTION',
+      VNPT_SMARTCA_BASE_URL: 'https://smartca.example.test',
+      VNPT_SMARTCA_SP_ID: 'test-service-provider',
+      VNPT_SMARTCA_SP_PASSWORD: 'test-password',
+      VNPT_SMARTCA_DAO_USER_ID: 'test-dao-user',
+      VNPT_SMARTCA_DAO_SERIAL: 'test-serial',
+      VNPT_SMARTCA_WEBHOOK_SECRET: 'test-webhook-secret'
+    });
+
+    expect(() => getPdfSigningConfig()).toThrow('PRODUCTION_SIGNING_NOT_SUPPORTED');
+  });
+
   it('feature tắt không yêu cầu chứng thư hoặc thông tin VNPT', () => {
     process.env.PDF_SIGNING_ENABLED = 'false';
     process.env.PDF_SIGNING_MODE = 'invalid';

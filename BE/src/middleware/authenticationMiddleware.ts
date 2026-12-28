@@ -17,7 +17,7 @@ type AuthenticatedRequest = Request & {
   authenticatedUser?: JwtClaims;
 };
 
-const GOVERNANCE_SENSITIVE_ROLES = new Set(['admin', 'executive_chair', 'executive_member']);
+const GOVERNANCE_SENSITIVE_ROLES = new Set(['admin', 'executive_chair', 'executive_member', 'regulatory']);
 
 /** Tạo middleware xác thực JWT và kiểm tra lại tài khoản quản trị để việc thu quyền có hiệu lực tức thời. */
 export function createAuthenticationMiddleware() {

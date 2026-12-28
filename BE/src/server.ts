@@ -5,6 +5,7 @@ import * as Sentry from '@sentry/node';
 import application from './app';
 import { connectToMongoDb } from './config/mongodb';
 import { verifyRequiredCommitteeGovernanceIndexes } from './config/requiredIndexes';
+import { verifyRequiredTreasuryPaymentIndexes } from './config/treasuryPaymentIndexes';
 import { connectToRedisSafely } from './config/redis';
 import { getLogger } from './config/logger';
 import { isSentryEnabled } from './config/sentryConfig';
@@ -14,12 +15,14 @@ import { startRankingScheduler } from './workers/rankingScheduler';
 import { startRankingReconcileWorker } from './workers/rankingReconcileWorker';
 import { startDonationReconciliationWorker } from './workers/donationReconciliationWorker';
 import { startDisbursementTransferStatusSweepPolling } from './services/disbursementService';
-import { startDisbursementOnChainSignerWorker, stopDisbursementOnChainSignerWorker } from './workers/disbursementOnChainSignerWorker';
 import { startCommitteeDecisionRelayerWorker, stopCommitteeDecisionRelayerWorker } from './workers/committeeDecisionRelayerWorker';
 import { startDisbursementCommitteeExpiryWorker, stopDisbursementCommitteeExpiryWorker } from './workers/disbursementCommitteeExpiryWorker';
 import { startDisbursementRequestReconciliationWorker, stopDisbursementRequestReconciliationWorker } from './workers/disbursementRequestReconciliationWorker';
 import { startGovernanceSeatProjectionWorker, stopGovernanceSeatProjectionWorker } from './workers/governanceSeatProjectionWorker';
 import { startPayosTransferWorker } from './workers/payosTransferWorker';
+import { startEmergencyPayoutWorker, stopEmergencyPayoutWorker } from './workers/emergencyPayoutWorker';
+import { startDisbursementPriorityWorker, stopDisbursementPriorityWorker } from './workers/disbursementPriorityWorker';
+import { startTreasuryReconciliationWorker, stopTreasuryReconciliationWorker } from './workers/treasuryReconciliationWorker';
 import { initializeNotificationBridge } from './services/notificationBridge.service';
 import { initSocketServer, shutdownSocketServer } from './config/socketServer';
 import { startManualReviewEscalationWorker, stopManualReviewEscalationWorker } from './workers/manualReviewEscalationWorker';
@@ -52,6 +55,7 @@ import { startFieldSessionPhotoReservationRecoveryWorker, stopFieldSessionPhotoR
 import { sendDonationCertificateIssuedEmail, sendDonationCertificateRevokedEmail } from './services/donationCertificateEmail.service';
 import { getPdfSigningConfig } from './config/pdfSigningConfig';
 import { startCertificateSigningWorker, stopCertificateSigningWorker } from './workers/certificateSigningWorker';
+import { startDonationRecordWorker, stopDonationRecordWorker } from './workers/donationRecordWorker';
 
 const logger = getLogger();
 
@@ -66,10 +70,6 @@ function shouldRunWorkers(): boolean {
 }
 
 /** Bật worker ký giải ngân chỉ bằng cờ tường minh để rollout không vô tình vượt qua gate Phase 2. */
-function shouldRunDisbursementOnChainSignerWorker(): boolean {
-  return process.env.ENABLE_DISBURSEMENT_ONCHAIN_SIGNER_WORKER === 'true';
-}
-
 /** Relayer tách riêng để rollout không vô tình tiêu thụ nonce EIP-712 khi operator chưa cấp ví dịch vụ. */
 function shouldRunCommitteeDecisionRelayerWorker(): boolean {
   return process.env.ENABLE_COMMITTEE_DECISION_RELAYER_WORKER === 'true';
@@ -86,14 +86,8 @@ function validateCommitteeRuntimeConfiguration(): void {
   const deploymentBlock = Number(process.env.COMMITTEE_GOVERNANCE_DEPLOYMENT_BLOCK);
   if (!Number.isSafeInteger(deploymentBlock) || deploymentBlock <= 0) missing.push('COMMITTEE_GOVERNANCE_DEPLOYMENT_BLOCK');
   if (shouldRunCommitteeDecisionRelayerWorker() && !process.env.COMMITTEE_GOVERNANCE_RELAYER_PRIVATE_KEY?.trim()) missing.push('COMMITTEE_GOVERNANCE_RELAYER_PRIVATE_KEY');
-  if (shouldRunDisbursementOnChainSignerWorker()) {
-    if (!shouldRunCommitteeDecisionRelayerWorker()) missing.push('ENABLE_COMMITTEE_DECISION_RELAYER_WORKER=true');
-    if (!isAddress(process.env.MULTISIG_DISBURSEMENT_ADDRESS?.trim() || '')) missing.push('MULTISIG_DISBURSEMENT_ADDRESS');
-    const multisigDeploymentBlock = Number(process.env.MULTISIG_DISBURSEMENT_DEPLOYMENT_BLOCK);
-    if (!Number.isSafeInteger(multisigDeploymentBlock) || multisigDeploymentBlock <= 0) missing.push('MULTISIG_DISBURSEMENT_DEPLOYMENT_BLOCK');
-  }
   if (missing.length > 0) throw new Error(`Thiếu hoặc không hợp lệ cấu hình CommitteeGovernance runtime: ${missing.join(', ')}.`);
-  if ((shouldRunCommitteeDecisionRelayerWorker() || shouldRunDisbursementOnChainSignerWorker()) && !shouldRunWorkers()) {
+  if (shouldRunCommitteeDecisionRelayerWorker() && !shouldRunWorkers()) {
     throw new Error('Không thể bật CommitteeGovernance worker khi RUN_WORKERS=false.');
   }
 }
@@ -118,9 +112,6 @@ function startBackgroundWorkers(): void {
   // PayOS Transfer Worker: xử lý disbursement transfer với Bull queue
   startPayosTransferWorker();
   // Fail-closed: worker ký chỉ được bật sau khi operator hoàn tất EIP-712, DecisionRecorded và audit reconciliation Phase 2.
-  if (shouldRunDisbursementOnChainSignerWorker()) {
-    startDisbursementOnChainSignerWorker();
-  }
   // Manual Review Escalation Worker: cảnh báo admin khi disbursement MANUAL_REVIEW quá hạn SLA
   startManualReviewEscalationWorker();
   // SBT Mint Worker: tự động mint SBT khi Oracle verified
@@ -149,6 +140,10 @@ function startBackgroundWorkers(): void {
   startTrustScoreScheduler();
   startProjectActivationWorker();
   startDonationCertificateWorker({ sendIssuedEmail: sendDonationCertificateIssuedEmail, sendRevokedEmail: sendDonationCertificateRevokedEmail });
+  startDonationRecordWorker();
+  startEmergencyPayoutWorker();
+  startDisbursementPriorityWorker();
+  startTreasuryReconciliationWorker();
   startCertificateSigningWorker();
   startEvidencePostHocLocalizationWorker();
   startFieldSessionPhotoReservationRecoveryWorker();
@@ -164,6 +159,7 @@ async function startServer(): Promise<void> {
   getPdfSigningConfig();
   await connectToMongoDb();
   await verifyRequiredCommitteeGovernanceIndexes();
+  await verifyRequiredTreasuryPaymentIndexes();
   await ensureRootAdminWallets();
   await reconcileGovernanceAtStartup();
   await connectToRedisSafely();
@@ -198,7 +194,6 @@ async function startServer(): Promise<void> {
       stopTrustScoreScheduler();
       stopProjectActivationWorker();
       stopManualReviewEscalationWorker();
-      stopDisbursementOnChainSignerWorker();
       stopCommitteeDecisionRelayerWorker();
       stopDisbursementCommitteeExpiryWorker();
       stopDisbursementRequestReconciliationWorker();
@@ -218,6 +213,10 @@ async function startServer(): Promise<void> {
       await stopEventLoggerWorker();
       stopEventRetentionWorker();
       await stopDonationCertificateWorker();
+      await stopDonationRecordWorker();
+      await stopEmergencyPayoutWorker();
+      await stopDisbursementPriorityWorker();
+      await stopTreasuryReconciliationWorker();
       await stopCertificateSigningWorker();
       stopEvidencePostHocLocalizationWorker();
       stopFieldSessionPhotoReservationRecoveryWorker();

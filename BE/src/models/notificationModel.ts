@@ -15,6 +15,8 @@ export type NotificationType =
   | 'OVERRIDE_APPROVED'
   | 'SBT_MINT_FAILED'
   | 'COMMITTEE_RESIGN_REQUIRED'
+  | 'CERF_SIGNATURE_REQUIRED'
+  | 'CERF_POST_AUDIT_OVERDUE'
   | 'SYSTEM';
 
 /**
@@ -130,7 +132,7 @@ const notificationSchema = new Schema<Notification>(
     },
     attempts: { type: Number, required: true, default: 0 },
     lastError: { type: String, required: false, maxlength: 1000 },
-    deduplicationKey: { type: String, required: false, index: true, sparse: true }
+    deduplicationKey: { type: String, required: false }
   },
   { timestamps: true }
 );
@@ -141,7 +143,7 @@ notificationSchema.index({ userId: 1, createdAt: -1 });
 notificationSchema.index({ userId: 1, notificationType: 1, createdAt: -1 });
 // Index phục vụ DLQ monitor (admin view) — filter notification FAILED theo thời gian.
 notificationSchema.index({ deliveryState: 1, updatedAt: -1 });
-// Sparse unique — chỉ enforce uniqueness khi có deduplicationKey (null không conflict).
+// Chỉ khai báo một unique index có điều kiện; null không xung đột và không trùng index cấp field.
 notificationSchema.index(
   { deduplicationKey: 1 },
   { unique: true, partialFilterExpression: { deduplicationKey: { $type: 'string' } } }

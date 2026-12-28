@@ -7,6 +7,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 // ============ Mock external modules ============
 
 const mockLoggerWarn = vi.hoisted(() => vi.fn());
+const mockAssertOperatingFeeReservationReady = vi.hoisted(() => vi.fn());
+const executorChainMocks = vi.hoisted(() => ({ read: vi.fn(), context: vi.fn() }));
+vi.mock('../../services/disbursementExecutorChain.service', () => ({
+  readVerifiedExecutorRequest: executorChainMocks.read,
+  getDisbursementExecutorContext: executorChainMocks.context,
+}));
 
 vi.mock('../../config/logger', () => ({
   getLogger: () => ({
@@ -66,10 +72,18 @@ vi.mock('../../services/notificationService', () => ({
 vi.mock('../../services/disbursementService', () => ({
   emitDisbursementNotification: vi.fn(),
   processDisbursementTransferWebhook: vi.fn(),
+  synchronizeDisbursementTransferStatusByReferenceId: vi.fn(),
 }));
 
 vi.mock('../../services/manualReviewService', () => ({
   openManualReviewQueueForDisbursement: vi.fn(),
+}));
+
+vi.mock('../../services/operatingFeeReservation.service', () => ({
+  withOperatingFeeReservationClaim: async (requestId: string, ownerId: string, claim: () => Promise<unknown>) => {
+    await mockAssertOperatingFeeReservationReady(requestId, ownerId);
+    return claim();
+  },
 }));
 
 import * as disbursementModel from '../../models/disbursementModel';
@@ -85,6 +99,7 @@ import type { Job } from 'bull';
 // ============ Test helpers ============
 
 type MockDisbursement = {
+  executorAddress?: string | null;
   requestId: string;
   onChainRequestId: number;
   projectId: string;
@@ -568,6 +583,9 @@ describe('payosTransferWorker - processTransferJob', () => {
     vi.mocked(disbursementTransferQueue.removePendingJobsByRequestId).mockReset();
     vi.mocked(notificationService.createUserNotification).mockReset();
     vi.mocked(manualReviewService.openManualReviewQueueForDisbursement).mockReset();
+    mockAssertOperatingFeeReservationReady.mockReset();
+    mockAssertOperatingFeeReservationReady.mockResolvedValue(undefined);
+    vi.unstubAllEnvs();
   });
 
   afterEach(() => {
@@ -603,6 +621,23 @@ describe('payosTransferWorker - processTransferJob', () => {
     );
   });
 
+  it('should block PayOS when the operating fee ledger is enabled without HELD reservation', async () => {
+    const { processTransferJob } = await import('../../workers/payosTransferWorker');
+    vi.stubEnv('ENABLE_OPERATING_FEE_LEDGER', 'true');
+    mockAssertOperatingFeeReservationReady.mockRejectedValueOnce(new Error('OPERATING_FEE_RESERVATION_REQUIRED'));
+    (disbursementModel.findDisbursementByRequestId as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeMockDisbursement({ requestId: 'DS-TEST-001', status: 'APPROVED' })
+    );
+
+    await expect(
+      processTransferJob(makeMockJob({ requestId: 'DS-TEST-001', attemptNumber: 1, idempotencyKey: 'key-1' }))
+    ).rejects.toThrow('OPERATING_FEE_RESERVATION_REQUIRED');
+
+    expect(mockAssertOperatingFeeReservationReady).toHaveBeenCalledWith('DS-TEST-001', expect.any(String));
+    expect(payosService.createPayosTransfer).not.toHaveBeenCalled();
+    expect(disbursementTransferModel.createTransferLog).not.toHaveBeenCalled();
+  });
+
   it('should skip job when disbursement not found', async () => {
     const { processTransferJob } = await import('../../workers/payosTransferWorker');
     (disbursementModel.findDisbursementByRequestId as ReturnType<typeof vi.fn>).mockResolvedValue(null);
@@ -610,6 +645,48 @@ describe('payosTransferWorker - processTransferJob', () => {
     await processTransferJob(mockJob);
     expect(disbursementModel.updateDisbursementByRequestId).not.toHaveBeenCalled();
     expect(payosService.createPayosTransfer).not.toHaveBeenCalled();
+  });
+
+  it.each(['claimed', 'failed', 'processing', 'provider-id', 'get-error'])('Executor chỉ đối soát, không POST lại: %s', async scenario => {
+    const record = makeMockDisbursement({ requestId: 'DS-TEST-001', executorAddress: '0x1111111111111111111111111111111111111111',
+      transferIdempotencyKey: 'original-key', payosTransferAttemptCount: scenario === 'provider-id' ? 0 : 1,
+      payosTransferId: scenario === 'provider-id' ? 'provider-1' : null,
+      payosTransferStatus: scenario === 'failed' ? 'FAILED' : 'PROCESSING' });
+    vi.mocked(disbursementModel.findDisbursementByRequestId).mockResolvedValue(record as never);
+    const sync = vi.mocked(disbursementService.synchronizeDisbursementTransferStatusByReferenceId);
+    sync.mockReset();
+    if (scenario === 'get-error') sync.mockRejectedValueOnce(new Error('GET unavailable'));
+    else sync.mockResolvedValue(undefined);
+    const { processTransferJob } = await import('../../workers/payosTransferWorker');
+    const work = processTransferJob(makeMockJob({ requestId: record.requestId, attemptNumber: 2, idempotencyKey: 'original-key' }));
+    if (scenario === 'get-error') await expect(work).rejects.toThrow('GET unavailable'); else await work;
+    expect(sync).toHaveBeenCalledWith(record.requestId);
+    expect(payosService.createPayosTransfer).not.toHaveBeenCalled();
+    expect(disbursementModel.updateDisbursementByRequestIdWithCondition).not.toHaveBeenCalled();
+    expect(disbursementTransferQueue.enqueueDisbursementTransfer).not.toHaveBeenCalled();
+  });
+
+  it.each(['FAILED', 'timeout'])('Executor giữ key và chuyển đối soát sau POST %s', async outcome => {
+    const record = makeMockDisbursement({ requestId: 'DS-TEST-001', executorAddress: '0x1111111111111111111111111111111111111111', transferIdempotencyKey: 'original-key' });
+    const claimed = { ...record, payosTransferAttemptCount: 1, payosTransferStatus: 'PROCESSING' };
+    vi.mocked(disbursementModel.findDisbursementByRequestId).mockResolvedValueOnce(record as never).mockResolvedValueOnce(record as never).mockResolvedValue(claimed as never);
+    vi.mocked(disbursementModel.updateDisbursementByRequestIdWithCondition).mockResolvedValue(claimed as never);
+    executorChainMocks.read.mockResolvedValue({ status: 2 });
+    executorChainMocks.context.mockResolvedValue({ contract: { paused: async () => false, isProjectFrozen: async () => false } });
+    vi.mocked(disbursementTransferModel.createTransferLog).mockResolvedValue(makeMockTransferLog({ transferLogId: 'TRF-001' }));
+    if (outcome === 'FAILED') vi.mocked(payosService.createPayosTransfer).mockResolvedValue({ transferId: 'provider-1', transferStatus: 'FAILED', rawPayload: {} } as never);
+    else vi.mocked(payosService.createPayosTransfer).mockRejectedValue(new Error('POST timeout'));
+    const { processTransferJob } = await import('../../workers/payosTransferWorker');
+    await processTransferJob(makeMockJob({ requestId: record.requestId, attemptNumber: 1, idempotencyKey: 'original-key' }));
+    expect(payosService.createPayosTransfer).toHaveBeenCalledTimes(1);
+    expect(disbursementTransferQueue.enqueueDisbursementTransfer).not.toHaveBeenCalled();
+    expect(disbursementModel.updateDisbursementByRequestIdWithCondition).toHaveBeenCalledWith(record.requestId,
+      expect.objectContaining({ payosTransferAttemptCount: 0, payosTransferStatus: null }), expect.objectContaining({ transferIdempotencyKey: 'original-key' }), undefined);
+    expect(disbursementModel.updateDisbursementByRequestIdWithCondition).toHaveBeenCalledWith(record.requestId,
+      expect.objectContaining({ transferIdempotencyKey: 'original-key' }), expect.objectContaining({ payosTransferStatus: 'MANUAL_REVIEW' }));
+    for (const call of vi.mocked(disbursementModel.updateDisbursementByRequestIdWithCondition).mock.calls) {
+      if (call[2].transferIdempotencyKey) expect(call[2].transferIdempotencyKey).toBe('original-key');
+    }
   });
 
   it('should skip job when disbursement status is PENDING', async () => {
@@ -695,7 +772,8 @@ describe('payosTransferWorker - processTransferJob', () => {
     expect(disbursementModel.updateDisbursementByRequestIdWithCondition).toHaveBeenCalledWith(
       'DS-TEST-001',
       expect.objectContaining({ payosTransferAttemptCount: { $lt: 1 } }),
-      expect.objectContaining({ payosTransferAttemptCount: 1 })
+      expect.objectContaining({ payosTransferAttemptCount: 1 }),
+      undefined
     );
     expect(payosService.createPayosTransfer).not.toHaveBeenCalled();
   });

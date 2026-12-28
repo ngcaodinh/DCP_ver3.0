@@ -48,6 +48,20 @@ export async function updateGuestDepositStatus(
   return updateGuestDepositTransaction({ orderCode, ...updateData });
 }
 
+/** Claim một lần từ đơn đang chờ, giữ nguyên tuple đã kiểm; callback đồng thời không chạy mint hoặc ghi FAILED đè nhau. */
+export async function claimGuestDepositPayment(
+  source: GuestDepositTransaction,
+  status: 'PAYMENT_CONFIRMED' | 'FAILED',
+  reference: string | null
+): Promise<GuestDepositTransaction | null> {
+  const now = new Date();
+  return GuestDepositTransactionModel.findOneAndUpdate({ id: source.id, orderCode: source.orderCode, status: 'PENDING_PAYMENT',
+    amount: source.amount, amountVnd: source.amountVnd, walletAddress: source.walletAddress },
+  { $set: { status, webhookProcessedAt: now, updatedAt: now,
+    ...(status === 'PAYMENT_CONFIRMED' ? { payosTransactionId: reference } : { errorMessage: 'Thanh toán thất bại từ PayOS.' }) } },
+  { returnDocument: 'after', runValidators: true }).lean<GuestDepositTransaction>().exec();
+}
+
 /**
  * Hàm đếm tổng số guest deposit transaction theo session.
  */

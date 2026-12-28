@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   claimLedger: vi.fn(),
@@ -29,10 +29,21 @@ import { applyAuditorPenalty, buildAuditorPenaltyReasonCode } from '../../servic
 describe('auditor penalty service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('DISBURSEMENT_EXECUTOR_ADDRESS', '');
     mocks.findUser.mockResolvedValue({ walletAddress: '0x0000000000000000000000000000000000000001' });
     mocks.claimLedger.mockResolvedValue(true);
     mocks.increaseDebt.mockResolvedValue({ penaltyDebtVnd: 1 });
     mocks.completeLedger.mockResolvedValue(undefined);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('sau cutover chỉ ghi khoản phạt chờ 5/5 và không gọi oracle slash hoặc ghi nợ', async () => {
+    vi.stubEnv('DISBURSEMENT_EXECUTOR_ADDRESS', '0x1111111111111111111111111111111111111111');
+    await expect(applyAuditorPenalty({ auditorUserId: 'auditor-1', fieldReportId: 'report-1', fieldCaseId: 'case-1', milestoneIndex: 0, amountVnd: 900000 })).resolves.toMatchObject({ applied: false, awaitingCommittee: true });
+    expect(mocks.claimLedger).toHaveBeenCalledWith(expect.objectContaining({ status: 'PENDING', amount: '900000' }));
+    expect(mocks.slash).not.toHaveBeenCalled();
+    expect(mocks.increaseDebt).not.toHaveBeenCalled();
+    expect(mocks.completeLedger).not.toHaveBeenCalled();
   });
 
   it('slashes exactly the requested active stake and creates no debt when stake is sufficient', async () => {

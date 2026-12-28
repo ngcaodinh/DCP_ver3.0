@@ -14,6 +14,10 @@ function createPayosResponse(data: unknown): Response {
 }
 
 describe('payosService provider reconciliation', () => {
+  it('never treats a provider-level error with HTTP 200 as absence of an existing payout', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: '99', data: { payouts: [] } }), { status: 200 })));
+    await expect(getPayosTransferStatusByReferenceId('CERF-test')).rejects.toThrow('không thể kết luận');
+  });
   beforeEach(() => {
     process.env.PAYOS_TRANSFER_CLIENT_ID = 'test-client-id';
     process.env.PAYOS_TRANSFER_API_KEY = 'test-api-key';
@@ -50,6 +54,16 @@ describe('payosService provider reconciliation', () => {
     });
     expect(requestUrl.searchParams.get('referenceId')).toBe('DS-001');
     expect(requestUrl.searchParams.get('limit')).toBe('100');
+  });
+
+  it.each([{ payouts: [], pagination: { hasMore: true } }, { payouts: [], pagination: { total: 1 } }, {}, { payouts: [null] }])('không coi danh sách thiếu hoặc sai cấu trúc là chưa chi tiền: %j', async data => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createPayosResponse(data)));
+    await expect(getPayosTransferStatusByReferenceId('CERF-test')).rejects.toThrow('không thể kết luận');
+  });
+
+  it('chỉ trả chưa có payout khi provider trả danh sách rỗng hợp lệ', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createPayosResponse({ payouts: [], pagination: { total: 0, hasMore: false } })));
+    await expect(getPayosTransferStatusByReferenceId('CERF-test')).resolves.toMatchObject({ found: false });
   });
 
   it('prioritizes SUCCESS over older FAILED or PROCESSING payouts', async () => {
@@ -160,5 +174,18 @@ describe('payosService provider reconciliation', () => {
     })).rejects.toThrow('orderCode PayOS vượt giới hạn cho phép.');
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('hủy GET payment link đang chờ khi deadline của luồng đối soát kết thúc', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn((_url: string, options: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      options.signal?.addEventListener('abort', () => reject(new DOMException('Lookup aborted', 'AbortError')), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = getPayosPaymentLinkStatus('1787650889515545', controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ method: 'GET', signal: controller.signal }));
   });
 });

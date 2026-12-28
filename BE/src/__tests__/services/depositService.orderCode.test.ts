@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   createDepositTransaction: vi.fn(),
@@ -12,6 +12,7 @@ vi.mock('../../config/logger', () => ({
   getLogger: vi.fn(() => ({ error: vi.fn(), info: vi.fn(), warn: vi.fn() }))
 }));
 vi.mock('../../models/depositModel', () => ({
+  DEPOSIT_MINT_RECOVERY_INTERVAL_MS: 60000,
   createDepositTransaction: mocks.createDepositTransaction,
   findDepositTransactionByOrderCode: vi.fn(),
   updateDepositTransaction: mocks.updateDepositTransaction
@@ -62,14 +63,16 @@ function createPendingDepositTransaction(): DepositTransaction {
 
 describe('createDepositRequest - PayOS orderCode', () => {
   beforeEach(() => {
+    vi.stubEnv('BLOCKCHAIN_CHAIN_ID', '80002'); vi.stubEnv('CHARITY_TOKEN_CONTRACT_ADDRESS', '0x1111111111111111111111111111111111111111');
     vi.clearAllMocks();
     mocks.createPayosPaymentLink.mockImplementation(async ({ orderCode }) => ({
       orderCode,
       paymentUrl: 'https://pay.example/checkout'
     }));
     mocks.createDepositTransaction.mockImplementation(async (transaction) => transaction);
-    mocks.updateDepositTransaction.mockImplementation(async (transaction) => transaction);
+    mocks.updateDepositTransaction.mockImplementation(async (transaction, _previous) => transaction);
   });
+  afterEach(() => vi.unstubAllEnvs());
 
   it('sinh mã số dương, an toàn cho JavaScript và không vượt giới hạn PayOS', async () => {
     await createDepositRequest(createDepositInput());
@@ -143,13 +146,14 @@ describe('createDepositRequest - PayOS orderCode', () => {
     expect(mocks.mintTokenForDeposit).toHaveBeenCalledWith(
       pendingDeposit.walletAddress,
       pendingDeposit.tokenAmount,
-      pendingDeposit.orderCode
+      pendingDeposit.orderCode,
+      expect.objectContaining({ chainId: 80002 })
     );
     expect(mocks.updateDepositTransaction).toHaveBeenNthCalledWith(1, expect.objectContaining({
       status: 'PAYMENT_CONFIRMED',
       payosTransactionId: 'payos-link-001'
-    }));
-    expect(mocks.updateDepositTransaction).toHaveBeenNthCalledWith(2, expect.objectContaining({ status: 'MINT_COMPLETED' }));
+    }), pendingDeposit);
+    expect(mocks.updateDepositTransaction).toHaveBeenNthCalledWith(2, expect.objectContaining({ status: 'MINT_COMPLETED' }), expect.objectContaining({ status: 'PAYMENT_CONFIRMED' }));
   });
 
   it('không mint khi số tiền PayOS đối soát không khớp với giao dịch', async () => {
@@ -245,11 +249,11 @@ describe('createDepositRequest - PayOS orderCode', () => {
     expect(mocks.updateDepositTransaction).toHaveBeenNthCalledWith(1, expect.objectContaining({
       status: 'PAYMENT_CONFIRMED',
       paymentConfirmedAt: expect.any(Date)
-    }));
+    }), pendingDeposit);
     expect(mocks.updateDepositTransaction).toHaveBeenNthCalledWith(2, expect.objectContaining({
       status: 'FAILED',
       mintCompletedAt: null
-    }));
+    }), expect.objectContaining({ status: 'PAYMENT_CONFIRMED' }));
   });
 
   it('gộp hai lần đối soát PAID đồng thời để mint đúng một lần', async () => {

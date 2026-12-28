@@ -1,6 +1,8 @@
 import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+const { history } = vi.hoisted(() => ({ history: vi.fn(async () => []) }));
+vi.mock('../../models/activeProjectChallengeModel', () => ({ listActiveProjectChallenges: history }));
 
 vi.mock('../../middleware/authenticationMiddleware', () => ({
   createAuthenticationMiddleware: () => (req: any, _res: any, next: any) => { const role = req.header('x-role'); if (!role) { _res.status(401).json({ errorCode: 'UNAUTHENTICATED' }); return; } req.authenticatedUser = { userId: 'user-1', role }; next(); }
@@ -29,6 +31,15 @@ describe('project governance route authorization', () => {
   it('allows only auditor to submit a challenge and requires authentication', async () => {
     await request(app()).post('/api/project-governance/challenges').send({}).expect(401);
     await request(app()).post('/api/project-governance/challenges').set('x-role', 'auditor').send({}).expect(201);
+  });
+
+  it('lịch sử ACTIVE kiểm role, phân trang và chỉ dùng danh tính trong phiên', async () => {
+    await request(app()).get('/api/project-governance/auditor/active-challenges').expect(401);
+    await request(app()).get('/api/project-governance/auditor/active-challenges').set('x-role', 'organizations').expect(403);
+    await request(app()).get('/api/project-governance/auditor/active-challenges?page=-1').set('x-role', 'auditor').expect(400);
+    await request(app()).get('/api/project-governance/auditor/active-challenges?page=2&auditorUserId=another-user').set('x-role', 'auditor').expect(200);
+    expect(history).toHaveBeenCalledWith('user-1', 2);
+    expect(history).toHaveBeenCalledTimes(1);
   });
 
   it('requires authentication and auditor role for listing verification', async () => {

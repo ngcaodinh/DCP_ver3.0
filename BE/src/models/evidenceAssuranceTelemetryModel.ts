@@ -24,7 +24,7 @@ export interface EvidenceAssuranceTelemetryRecord {
 const evidenceAssuranceTelemetrySchema = new Schema<EvidenceAssuranceTelemetryRecord>({
   photoContentSha256: { type: String, required: true, unique: true },
   projectId: { type: String, default: null, index: true },
-  module: { type: String, required: true, enum: ['PROJECT_CHALLENGE', 'AUDITOR_FIELD_REPORT', 'LISTING_VERIFICATION', 'DISBURSEMENT'] },
+  module: { type: String, required: true, enum: ['PROJECT_CHALLENGE', 'AUDITOR_FIELD_REPORT', 'LISTING_VERIFICATION', 'DISBURSEMENT', 'DISBURSEMENT_FIELD_VERIFICATION', 'CERF_POST_AUDIT'] },
   positioningSource: { type: String, required: true, enum: ['GNSS', 'FUSED_UNKNOWN', 'NETWORK_INFERRED', 'NONE'] },
   accuracyMeters: { type: Number, default: null, min: 0 },
   fieldSessionId: { type: String, default: null, index: true },

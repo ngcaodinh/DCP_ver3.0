@@ -138,6 +138,7 @@ describe('manualReviewController', () => {
 
   it('returns detail DTO by requestId and preserves route contract', async () => {
     vi.mocked(manualReviewService.getManualReviewDetail).mockResolvedValue({
+      manualDecisionAllowed: true,
       queueId: 'MRQ-001',
       requestId: 'DS-001',
       projectId: 'project-001',

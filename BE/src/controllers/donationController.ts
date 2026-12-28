@@ -7,9 +7,9 @@ import {
   getPublicDonationCampaignDetail,
   getPublicDonationCampaigns,
   getPublicDonorList,
-  recordDonationFromTransactionHash,
   syncDonationEventsFromBlockchain
 } from '../services/donationService';
+import { enqueueDonationRecordJob } from '../queues/donationRecordQueue';
 import { getPublicLiveFeedTransactionList } from '../services/liveFeedService';
 import { sendErrorFromUnknown, sendErrorResponse, sendSuccessResponse } from '../utils/apiResponse';
 import { isSyntheticDonationExecutionEnabled } from '../config/donationPerformance';
@@ -22,18 +22,9 @@ function getCorrelationId(request: Request): string | undefined {
 
 /** Hàm tự ghi nhận donation chạy nền sau khi đã submit on-chain. Mục đích: giảm phụ thuộc FE gọi /donations/record và tránh mất lịch sử. */
 function triggerAutoRecordDonationInBackground(authenticatedUserId: string, projectId: string, transactionHash: string, isAnonymous: boolean): void {
-  void recordDonationFromTransactionHash(authenticatedUserId, projectId, transactionHash, isAnonymous)
-    .then(() => {
-      logger.info('Tự động ghi nhận donation chạy nền thành công.', { authenticatedUserId, projectId, transactionHash });
-    })
-    .catch((error) => {
-      logger.warn('Tự động ghi nhận donation chạy nền thất bại.', {
-        authenticatedUserId,
-        projectId,
-        transactionHash,
-        errorMessage: (error as Error).message
-      });
-    });
+  void enqueueDonationRecordJob({ authenticatedUserId, projectId, transactionHash, isAnonymous }).then(result => {
+    if (!result.enqueued) logger.error('Không thể enqueue tác vụ tự ghi nhận donation.');
+  });
 }
 
 /** Hàm xử lý request lấy danh sách campaign quyên góp công khai. Mục đích: trả dữ liệu cho trang campaign UC3.1. */
@@ -205,15 +196,26 @@ export async function handleRecordDonationFromTransactionHash(request: Authentic
     transactionHash?: string;
     isAnonymous?: boolean;
   };
+  const normalizedProjectId = String(projectId || '').trim();
+  const normalizedTransactionHash = String(transactionHash || '').trim();
+
+  if (!normalizedProjectId || !Number.isInteger(Number(normalizedProjectId)) || !/^0x[a-fA-F0-9]{64}$/.test(normalizedTransactionHash)) {
+    sendErrorResponse(response, 400, 'projectId hoặc transactionHash không hợp lệ.', 'VALIDATION_ERROR', [], getCorrelationId(request));
+    return;
+  }
 
   try {
-    const recordResult = await recordDonationFromTransactionHash(
-      request.authenticatedUser.userId,
-      String(projectId || ''),
-      String(transactionHash || ''),
-      Boolean(isAnonymous)
-    );
-    sendSuccessResponse(response, 200, 'Ghi nhận giao dịch quyên góp thành công.', recordResult);
+    const queueResult = await enqueueDonationRecordJob({
+      authenticatedUserId: request.authenticatedUser.userId,
+      projectId: normalizedProjectId,
+      transactionHash: normalizedTransactionHash,
+      isAnonymous: Boolean(isAnonymous)
+    });
+    if (!queueResult.enqueued || queueResult.jobId === undefined) {
+      sendErrorResponse(response, 503, 'Hệ thống đang tạm thời không thể tiếp nhận yêu cầu ghi nhận donation. Vui lòng thử lại.', 'QUEUE_UNAVAILABLE', [], getCorrelationId(request));
+      return;
+    }
+    sendSuccessResponse(response, 202, 'Yêu cầu ghi nhận giao dịch quyên góp đã được tiếp nhận.', { jobId: String(queueResult.jobId), status: 'QUEUED' }, getCorrelationId(request));
   } catch (error) {
     logger.error('Ghi nhận giao dịch quyên góp thất bại.', { errorMessage: (error as Error).message });
     sendErrorFromUnknown(response, error, 'Không thể ghi nhận giao dịch quyên góp.');

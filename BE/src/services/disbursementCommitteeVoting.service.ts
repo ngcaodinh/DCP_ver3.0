@@ -1,10 +1,10 @@
+import { isAddress } from 'ethers';
 import { EXECUTIVE_CHAIR_ROLE, EXECUTIVE_COMMITTEE_POLICY, EXECUTIVE_MEMBER_ROLE } from '../constants/governanceRoles';
 import { findActiveExecutiveCommittee } from '../models/authModel';
 import {
   createDisbursementCommitteeVote,
   DisbursementCommitteeVoteMongoModel,
   findDisbursementCommitteeVoteByRequestId,
-  findPendingDisbursementCommitteeVotes,
   recoverDisbursementCommitteeExecution,
   type DisbursementCommitteeDecision,
   type DisbursementCommitteeRecoveryScope,
@@ -28,6 +28,8 @@ import {
   type SubmittedCommitteeVoteSignature
 } from './committeeGovernanceEip712.service';
 import { selectCommitteeDecisionThresholdSignatures } from './committeeDecisionSignatureSelection.service';
+import { openDisbursementPriorityVote } from './disbursementQueueGate.service';
+import { listPriorityCommitteeCases } from './disbursementQueueListing.service';
 
 export type VoteOnDisbursementInput = {
   requestId: string;
@@ -38,34 +40,7 @@ export type VoteOnDisbursementInput = {
   requestContext?: AuditRequestContext;
 };
 
-type PendingDisbursementCursor = {
-  deadlineAt: string;
-  committeeVoteId: string;
-};
-
 export const DISBURSEMENT_COMMITTEE_RESIGN_VOTING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-
-/** Giải mã cursor opaque và từ chối dữ liệu sai thay vì để Mongo nhận filter không xác định. */
-function decodePendingDisbursementCursor(cursor: string | null): { deadlineAt: Date; committeeVoteId: string } | null {
-  if (!cursor) return null;
-  try {
-    const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Partial<PendingDisbursementCursor>;
-    const deadlineAt = new Date(decoded.deadlineAt || '');
-    if (!decoded.committeeVoteId || Number.isNaN(deadlineAt.getTime())) throw new Error('invalid cursor');
-    return { deadlineAt, committeeVoteId: decoded.committeeVoteId };
-  } catch {
-    throw new ApplicationError('Cursor hàng chờ giải ngân không hợp lệ.', 400, 'VALIDATION_ERROR');
-  }
-}
-
-/** Mã hóa cursor duy nhất theo deadline và committee case để không bỏ sót case có cùng thời hạn. */
-function encodePendingDisbursementCursor(cursor: { deadlineAt: Date; committeeVoteId: string } | null): string | null {
-  if (!cursor) return null;
-  return Buffer.from(JSON.stringify({
-    deadlineAt: cursor.deadlineAt.toISOString(),
-    committeeVoteId: cursor.committeeVoteId
-  })).toString('base64url');
-}
 
 /** Xác định các mức GPS phải được thành viên xác nhận lại trước khi có thể biểu quyết. */
 function requiresGpsRiskAcknowledgement(deviationLevel: string): boolean {
@@ -90,12 +65,13 @@ export async function ensureExecutiveCommitteeRosterReady(): Promise<Awaited<Ret
   const chairCount = committeeUsers.filter(user => user.role === EXECUTIVE_CHAIR_ROLE).length;
   const memberCount = committeeUsers.filter(user => user.role === EXECUTIVE_MEMBER_ROLE).length;
   const uniqueUserIds = new Set(committeeUsers.map(user => user.id));
-  const normalizedWalletAddresses = committeeUsers.map(user => (user.governanceWalletAddress || user.walletAddress || '').trim().toLowerCase());
+  const normalizedWalletAddresses = committeeUsers.map(user => (user.governanceWalletAddress || '').trim().toLowerCase());
   const uniqueWalletAddresses = new Set(normalizedWalletAddresses.filter(Boolean));
   if (
     chairCount !== EXECUTIVE_COMMITTEE_POLICY.requiredChairVotes
     || memberCount !== EXECUTIVE_COMMITTEE_POLICY.expectedMemberSeats
     || uniqueUserIds.size !== committeeUsers.length
+    || normalizedWalletAddresses.some(address => !isAddress(address))
     || uniqueWalletAddresses.size !== committeeUsers.length
   ) {
     throw new ApplicationError('Ủy ban Điều hành chưa có roster hợp lệ 1 Chủ tịch và 4 Ủy viên. Không thể mở yêu cầu giải ngân.', 409, 'COMMITTEE_ROSTER_INVALID');
@@ -150,6 +126,7 @@ export async function prepareDisbursementVoteSignature(
   if (!current) throw new ApplicationError('Không tìm thấy hồ sơ bỏ phiếu giải ngân.', 404, 'NOT_FOUND');
   if (current.status !== 'PENDING' || current.deadlineAt <= new Date()) throw new ApplicationError('Hồ sơ bỏ phiếu giải ngân không còn hiệu lực.', 409, 'INVALID_STATUS_TRANSITION');
   if (!current.committeeSnapshot.some(member => member.userId === voterUserId)) throw new ApplicationError('Bạn không thuộc snapshot Ủy ban của yêu cầu này.', 403, 'NOT_COMMITTEE_MEMBER');
+  await openDisbursementPriorityVote(input.requestId, voterUserId);
   return prepareCommitteeVoteSignature('DISBURSEMENT', input.requestId, input.decision, voterUserId, input.reason, current.deadlineAt);
 }
 
@@ -164,9 +141,13 @@ export async function voteOnDisbursement(
   if (current.deadlineAt <= new Date()) throw new ApplicationError('Hồ sơ bỏ phiếu giải ngân đã hết hạn.', 409, 'REQUEST_EXPIRED');
   const snapshotMember = current.committeeSnapshot.find(member => member.userId === voterUserId);
   if (!snapshotMember) throw new ApplicationError('Bạn không thuộc snapshot Ủy ban của yêu cầu này.', 403, 'NOT_COMMITTEE_MEMBER');
+  await openDisbursementPriorityVote(input.requestId, voterUserId);
 
   const disbursement = await findDisbursementByRequestId(input.requestId);
   if (!disbursement) throw new ApplicationError('Không tìm thấy yêu cầu giải ngân.', 404, 'NOT_FOUND');
+  if (disbursement.executorAddress && !isAddress(snapshotMember.governanceWalletAddress || '')) {
+    throw new ApplicationError('Ghế Ủy ban chưa có ví MetaMask quản trị trong snapshot. Cần khôi phục roster trước khi ký.', 409, 'COMMITTEE_ROSTER_INVALID');
+  }
   const monitoring = await getExecutiveActiveProjectDetail(disbursement.projectId);
   if (requiresGpsRiskAcknowledgement(monitoring.highestDeviationLevel) && input.gpsRiskAcknowledged !== true) {
     throw new ApplicationError('Bạn phải xác nhận đã xem cảnh báo GPS trước khi biểu quyết.', 400, 'VALIDATION_ERROR');
@@ -177,7 +158,7 @@ export async function voteOnDisbursement(
     kind: 'DISBURSEMENT',
     businessId: input.requestId,
     decision: input.decision,
-    expectedWalletAddress: snapshotMember.governanceWalletAddress || snapshotMember.walletAddress,
+    expectedWalletAddress: disbursement.executorAddress ? snapshotMember.governanceWalletAddress! : snapshotMember.governanceWalletAddress || snapshotMember.walletAddress,
     voterUserId,
     reason: input.reason,
     submitted: input.eip712Signature
@@ -348,21 +329,12 @@ export async function getPendingDisbursementCommitteeCases(
   }>;
   nextCursor: string | null;
 }> {
-  const page = await findPendingDisbursementCommitteeVotes(
-    committeeUserId,
-    decodePendingDisbursementCursor(cursor),
-    limitCount
-  );
-  const disbursementByRequestId = new Map((await findDisbursementsByRequestIds(page.items.map(item => item.requestId)))
-    .map(record => [record.requestId, record]));
-  const actionableCases = page.items.flatMap(committeeCase => {
-    const disbursement = disbursementByRequestId.get(committeeCase.requestId);
-    return disbursement?.status === 'PENDING' ? [{ committeeCase, disbursement }] : [];
-  });
+  const page = await listPriorityCommitteeCases(committeeUserId, cursor, limitCount);
+  const actionableCases = page.items;
   const monitoringByProjectId = await getExecutiveActiveProjectDetails(actionableCases.map(item => item.disbursement.projectId));
   const items = actionableCases.flatMap(item => {
     const monitoring = monitoringByProjectId.get(item.disbursement.projectId);
     return monitoring ? [{ ...item, monitoring }] : [];
   });
-  return { items, nextCursor: encodePendingDisbursementCursor(page.nextCursor) };
+  return { items, nextCursor: page.nextCursor };
 }

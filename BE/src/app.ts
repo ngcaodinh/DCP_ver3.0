@@ -18,6 +18,7 @@ import { createOracleRoutes } from './routes/oracleRoutes';
 import { createSbtRoutes } from './routes/sbt.routes';
 import { createGuestRoutes } from './routes/guestRoutes';
 import { createPayosWebhookRoutes } from './routes/webhooks/payos.webhook';
+import { createOperatingFeeEvidenceRoutes } from './routes/webhooks/operatingFeeEvidence.webhook';
 import { createTransparencyRoutes } from './routes/transparencyRoutes';
 import { createVerificationRoutes } from './routes/verification.routes';
 import { createFeedbackRoutes } from './routes/feedback.routes';
@@ -186,7 +187,7 @@ function registerRoutes(): void {
   const donationRoutes = createDonationRoutes();
   application.use('/donations', donationRoutes);
   application.use('/api/donations', donationRoutes);
-  application.use('/rankings', createRankingRoutes());
+  application.use(['/rankings', '/api/rankings'], createRankingRoutes());
   application.use('/api/sybil', createSybilRoutes());
   application.use('/api/disbursement', createDisbursementRoutes());
   application.use('/api/admin/dashboard', createAdminDashboardRoutes());
@@ -196,6 +197,7 @@ function registerRoutes(): void {
   application.use('/api/sbt', createSbtRoutes());
   application.use('/api/notifications', createNotificationRoutes());
   application.use('/api/webhooks/payos', createPayosWebhookRoutes());
+  application.use('/api/webhooks/operating-fee-evidence', createOperatingFeeEvidenceRoutes());
   application.use('/api/transparency', createTransparencyRoutes());
   application.use('/api/project-governance', createProjectGovernanceRoutes());
   application.use('/api/governance', createGovernanceSeatRoutes());

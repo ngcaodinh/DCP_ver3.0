@@ -7,22 +7,58 @@ import type { NotificationJobData } from '../notificationQueue';
 interface BullMockModule {
   __mockAdd: ReturnType<typeof vi.fn>;
   __mockRemove: ReturnType<typeof vi.fn>;
+  __mockGetJob: ReturnType<typeof vi.fn>;
 }
 
 // Mock tất cả dependencies TRƯỚC KHI import module
 vi.mock('bull', () => {
   const mockAdd = vi.fn().mockResolvedValue({ id: 'mock-dlq-job-id' });
   const mockRemove = vi.fn().mockResolvedValue(true);
+  const mockGetJob = vi.fn().mockResolvedValue(null);
 
   return {
     default: vi.fn().mockImplementation(() => ({
       add: mockAdd,
+      getJob: mockGetJob,
       remove: mockRemove
     })),
     // Lưu mock functions để test có thể verify
     __mockAdd: mockAdd,
-    __mockRemove: mockRemove
+    __mockRemove: mockRemove,
+    __mockGetJob: mockGetJob
   };
+});
+
+describe('CERF deterministic queue jobs', () => {
+  const job: NotificationJobData = { notificationId: 'CERF-SIGN:request:draw:member', userId: 'member', notificationType: 'CERF_SIGNATURE_REQUIRED', title: 'Ký CERF', content: 'Hồ sơ cần ký', channels: ['IN_APP', 'EMAIL'], priority: 'CRITICAL', metadata: {}, attemptNumber: 1, enqueuedBy: 'system' };
+  beforeEach(async () => { vi.clearAllMocks(); const bull = await import('bull') as unknown as BullMockModule; bull.__mockGetJob.mockResolvedValue(null); });
+
+  it('retry của cùng người nhận dùng một job ID và lần thử mới dùng ID khác', async () => {
+    const { enqueueNotification } = await import('../notificationQueue');
+    const bull = await import('bull') as unknown as BullMockModule;
+    await enqueueNotification(job); await enqueueNotification(job); await enqueueNotification({ ...job, attemptNumber: 2 });
+    const ids = bull.__mockAdd.mock.calls.map(([, options]) => options.jobId);
+    expect(ids[0]).toMatch(/^cerf-[a-f0-9]{64}-1$/);
+    expect(ids[1]).toBe(ids[0]); expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it('không thêm job đang chờ hoặc đang chạy', async () => {
+    const { enqueueNotification } = await import('../notificationQueue');
+    const bull = await import('bull') as unknown as BullMockModule;
+    for (const state of ['waiting', 'active', 'delayed']) {
+      bull.__mockGetJob.mockResolvedValue({ id: 'existing', getState: async () => state });
+      expect(await enqueueNotification(job)).toEqual({ enqueued: true, jobId: 'existing' });
+    }
+    expect(bull.__mockAdd).not.toHaveBeenCalled();
+  });
+
+  it.each(['completed', 'failed'])('phục hồi job terminal %s nếu DB còn cần gửi', async state => {
+    const { enqueueNotification } = await import('../notificationQueue');
+    const bull = await import('bull') as unknown as BullMockModule;
+    bull.__mockGetJob.mockResolvedValue({ id: 'old', getState: async () => state, remove: bull.__mockRemove });
+    expect((await enqueueNotification(job)).enqueued).toBe(true);
+    expect(bull.__mockRemove).toHaveBeenCalledOnce(); expect(bull.__mockAdd).toHaveBeenCalledOnce();
+  });
 });
 
 vi.mock('../../config/redis', () => ({

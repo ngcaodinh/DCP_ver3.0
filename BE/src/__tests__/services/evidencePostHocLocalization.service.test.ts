@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EvidencePostHocLocalizationRecord } from '../../models/evidencePostHocLocalizationModel';
 import type { StoredEvidencePhoto } from '../../services/evidencePhotoCapture.service';
+const cerfMocks = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn() }));
+vi.mock('../../models/emergencyDisbursementModel', () => ({ EmergencyDisbursementMongoModel: { findOne: cerfMocks.find, updateOne: cerfMocks.update } }));
 
 const {
   mockClaimNext,
@@ -8,6 +10,8 @@ const {
   mockUpsertJob,
   mockFindSession,
   mockFindChallenge,
+  mockFindActiveChallenge,
+  mockUpdateActiveChallenge,
   mockUpdateChallenge,
   mockFindGeofence,
   mockBuildReachability,
@@ -21,6 +25,8 @@ const {
   mockUpsertJob: vi.fn(),
   mockFindSession: vi.fn(),
   mockFindChallenge: vi.fn(),
+  mockFindActiveChallenge: vi.fn(),
+  mockUpdateActiveChallenge: vi.fn(),
   mockUpdateChallenge: vi.fn(),
   mockFindGeofence: vi.fn(),
   mockBuildReachability: vi.fn(),
@@ -40,6 +46,7 @@ vi.mock('../../models/evidencePostHocLocalizationModel', () => ({
 }));
 vi.mock('../../models/fieldSessionModel', () => ({ FieldSessionMongoModel: { findOne: mockFindSession } }));
 vi.mock('../../models/projectChallengeModel', () => ({ ProjectChallengeMongoModel: { findOne: mockFindChallenge, updateOne: mockUpdateChallenge } }));
+vi.mock('../../models/activeProjectChallengeModel', () => ({ ActiveProjectChallengeModel: { findOne: mockFindActiveChallenge, updateOne: mockUpdateActiveChallenge } }));
 vi.mock('../../models/auditorFieldReportModel', () => ({ AuditorFieldReportMongoModel: { findOne: vi.fn(), updateOne: vi.fn() } }));
 vi.mock('../../models/auditorListingVerificationModel', () => ({ AuditorListingVerificationMongoModel: { findOne: vi.fn(), updateOne: vi.fn() } }));
 vi.mock('../../models/disbursementModel', () => ({ DisbursementMongoModel: { findOne: vi.fn(), updateOne: vi.fn() } }));
@@ -93,12 +100,23 @@ describe('evidence post-hoc localization', () => {
     expect(mockUpsertJob).toHaveBeenCalledWith(expect.objectContaining({ photoContentSha256: 'l1-no-session', status: 'NO_IMPROVEMENT' }));
   });
 
-  it('upgrades an L0 session photo to L2, updates only its matching embedded item, and audits as SYSTEM', async () => {
-    mockClaimNext.mockResolvedValueOnce(job).mockResolvedValueOnce(null);
+  it.each(['listing', 'active', 'cerf'])('upgrades an L0 %s photo to L2 and audits as SYSTEM', async scope => {
+    mockClaimNext.mockResolvedValueOnce({ ...job, ...(scope === 'cerf' ? { module: 'CERF_POST_AUDIT' } : {}) }).mockResolvedValueOnce(null);
     mockFindSession.mockReturnValue(leanQuery({ fieldSessionId: 'session-1', status: 'CLOSED' }));
     mockFindChallenge.mockReturnValue(leanQuery({
       evidencePhotos: [{ contentSha256: 'photo-sha-1', capturedAt: new Date('2026-09-03T09:58:00.000Z'), accuracyMeters: null, positioningSource: 'NONE', fieldSessionId: 'session-1', constraintBundle: [] }]
     }));
+    if (scope === 'active') {
+      mockFindActiveChallenge.mockReturnValue(mockFindChallenge());
+      mockFindChallenge.mockReturnValue(leanQuery(null));
+      mockUpdateChallenge.mockReturnValue({ exec: async () => ({ matchedCount: 0 }) });
+      mockUpdateActiveChallenge.mockReturnValue({ exec: async () => ({ matchedCount: 1 }) });
+    }
+    if (scope === 'cerf') {
+      const record = await mockFindChallenge().lean().exec();
+      cerfMocks.find.mockReturnValue(leanQuery({ postAuditPhotos: record.evidencePhotos }));
+      cerfMocks.update.mockReturnValue({ exec: async () => ({ matchedCount: 1 }) });
+    }
     mockFindGeofence.mockResolvedValue({
       projectId: 'project-1',
       polygon: [{ lat: 20.99, lng: 104.99 }, { lat: 20.99, lng: 105.01 }, { lat: 21.01, lng: 105.01 }, { lat: 21.01, lng: 104.99 }],
@@ -114,9 +132,9 @@ describe('evidence post-hoc localization', () => {
 
     await expect(runEvidencePostHocLocalizationBatch()).resolves.toEqual({ processed: 1, resolved: 1 });
 
-    expect(mockUpdateChallenge).toHaveBeenCalledWith(
-      { challengeId: 'challenge-1' },
-      expect.objectContaining({ $set: expect.objectContaining({ 'evidencePhotos.$[photo].assuranceLevel': 'L2' }) }),
+    expect(scope === 'cerf' ? cerfMocks.update : scope === 'active' ? mockUpdateActiveChallenge : mockUpdateChallenge).toHaveBeenCalledWith(
+      scope === 'cerf' ? { emergencyRequestId: 'challenge-1' } : { challengeId: 'challenge-1' },
+      expect.objectContaining({ $set: expect.objectContaining({ [`${scope === 'cerf' ? 'postAuditPhotos' : 'evidencePhotos'}.$[photo].assuranceLevel`]: 'L2' }) }),
       { arrayFilters: [{ 'photo.contentSha256': 'photo-sha-1' }] }
     );
     expect(mockUpdateJob).toHaveBeenCalledWith('photo-sha-1', expect.objectContaining({ status: 'RESOLVED', resolvedAssuranceLevel: 'L2' }));

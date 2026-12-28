@@ -1,3 +1,4 @@
+import { commitEvidencePhotoReservations } from './evidencePhotoReservation.service';
 import { createAuditorListingVerification, findListingVerificationByProjectRoundAndUser, type AuditorListingVerificationPhoto } from '../models/auditorListingVerificationModel';
 import { createEvidencePhotoRegistryRecordsFromRepository } from '../repositories/evidencePhotoRegistryRepository';
 import { findChallengeByProjectRoundAndUser } from '../repositories/projectChallengeRepository';
@@ -38,12 +39,13 @@ export async function submitAuditorListingVerification(
         projectId: project.projectId, round, auditorUserId, verdict: 'CONFIRMED', note: payload.note?.trim() || null,
         photos, submittedAt: serverReceivedAt
       }, session);
+      await commitEvidencePhotoReservations(evidencePhotos, auditorUserId, session);
       await createEvidencePhotoRegistryRecordsFromRepository(evidencePhotos.map(photo => ({
         contentSha256: photo.contentSha256, cid: photo.cid, module: 'LISTING_VERIFICATION', ownerUserId: auditorUserId,
         refId: created.verificationId, createdAt: serverReceivedAt
       })), session);
       return created;
-    });
+    }, true);
     void enqueueEvidencePostHocLocalization({ photos: evidencePhotos, module: 'LISTING_VERIFICATION', refId: verification.verificationId, projectId: project.projectId });
     return { verificationId: verification.verificationId, projectStatus: project.status };
   } catch (error) {

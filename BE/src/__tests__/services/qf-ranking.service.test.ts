@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { computeTrustAdjustedRankings, MAX_SAFE_DONATION_AMOUNT } from '../../services/qf-ranking.service';
 import { parseRoundIdToTimeWindow, normalizeRoundIdForCacheKey } from '../../utils/roundId.utils';
 import { TRUST_SCORE_FALLBACK } from '../../types/trust-score.types';
+import { QF_PERSONAL_CAP_ENABLED } from '../../constants/qfCapPolicy';
 
 // --- Mock Redis ---
 const mockRedisGet = vi.fn();
@@ -32,6 +33,12 @@ const mockFindDonationsByProjectIdInTimeRange = vi.fn();
 vi.mock('../../models/donationModel', () => ({
   findDonationsByProjectId: (...args: unknown[]) => mockFindDonationsByProjectId(...args),
   findDonationsByProjectIdInTimeRange: (...args: unknown[]) => mockFindDonationsByProjectIdInTimeRange(...args)
+}));
+
+const mockFindQfRoundById = vi.fn();
+
+vi.mock('../../models/qfRoundModel', () => ({
+  findQfRoundById: (...args: unknown[]) => mockFindQfRoundById(...args)
 }));
 
 // --- Mock trust score repository ---
@@ -93,6 +100,7 @@ describe('Cache hit returns cached result', () => {
       }],
       scores: {
         projectTrustAdjustedScore: 800,
+        projectMatchingScore: 100,
         originalQfScore: 1000,
         totalDonors: 1,
         totalDonationRecords: 1,
@@ -107,7 +115,10 @@ describe('Cache hit returns cached result', () => {
       metadata: {
         projectId: 'proj-1',
         roundId: 'default',
-        cachedAt: new Date().toISOString()
+        cachedAt: new Date().toISOString(),
+        personalCapAmount: null,
+        cappedDonorCount: 0,
+        totalCappedExcessAmount: 0
       }
     };
 
@@ -274,8 +285,10 @@ describe('Formula correctness with 2 donors', () => {
     const donor1Adjusted = Math.sqrt(100 * 0.5);
     const donor2Adjusted = Math.sqrt(400 * 0.8);
     const expectedProjectScore = (donor1Adjusted + donor2Adjusted) ** 2;
+    const expectedMatchingScore = expectedProjectScore - ((100 * 0.5) + (400 * 0.8));
 
     expect(result.scores.projectTrustAdjustedScore).toBeCloseTo(expectedProjectScore, 2);
+    expect(result.scores.projectMatchingScore).toBeCloseTo(expectedMatchingScore, 2);
     expect(result.trustFactors.donorsWithTrustScore).toBe(2);
     expect(result.trustFactors.donorsWithFallback).toBe(0);
   });
@@ -450,6 +463,19 @@ describe('projectId validation', () => {
 // TEST: computeTrustAdjustedRankings pure function
 // ============================================================
 describe('computeTrustAdjustedRankings', () => {
+  it('giu nguyen diem va tra metadata cap rong khi chinh sach cap dang tat', () => {
+    const amountAboveCap = 10_000_001;
+    const result = computeTrustAdjustedRankings({
+      aggregatedDonations: new Map([['0xcap-disabled', amountAboveCap]]),
+      trustScoreMap: new Map([['0xcap-disabled', createComputedTrustValue(1)]])
+    });
+
+    expect(QF_PERSONAL_CAP_ENABLED).toBe(false);
+    expect(result.donorScores[0]?.amount).toBe(amountAboveCap);
+    expect(result.totalTrustAdjustedScore).toBeCloseTo(Math.sqrt(amountAboveCap));
+    expect(result.cappedDonorCount).toBe(0);
+    expect(result.totalCappedExcessAmount).toBe(0);
+  });
   it('tinh dung voi 2 donors', () => {
     const aggregated = new Map<string, number>([
       ['0xaaa', 100],
@@ -595,6 +621,43 @@ describe('computeTrustAdjustedRankings', () => {
     expect(result.donorsWithUnknownStatus).toBe(1);
     expect(result.donorsWithFallback).toBe(0);
     expect(result.donorScores[0].trustAdjusted).toBeCloseTo(Math.sqrt(30), 8);
+  });
+});
+
+describe('Project matching score', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    inMemoryStore.clear();
+    mockRedisGet.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    inMemoryStore.clear();
+  });
+
+  it('không tạo Matching Pool cho một donor duy nhất', async () => {
+    mockFindDonationsByProjectId.mockResolvedValueOnce([
+      { donorAddress: '0x1111111111111111', amount: 100, donationStatus: 'INDEXED' }
+    ]);
+    mockGetTrustScoresByDonorAddresses.mockResolvedValueOnce([
+      { donorAddress: '0x1111111111111111', trustScore: 1, status: 'active' }
+    ]);
+
+    const result = await getTrustAdjustedQfRankings({ projectId: 'proj-one-donor', roundId: 'all', page: 1, limit: 20 });
+
+    expect(result.scores.projectTrustAdjustedScore).toBeGreaterThan(0);
+    expect(result.scores.projectMatchingScore).toBe(0);
+  });
+
+  it('dùng cửa sổ custom của persisted Round dù roundId có dạng YYYY-MM', async () => {
+    const startAt = new Date('2026-09-15T00:00:00.000Z');
+    const endAt = new Date('2026-09-20T00:00:00.000Z');
+    mockFindQfRoundById.mockResolvedValueOnce({ roundId: '2026-09', startAt, endAt });
+    mockFindDonationsByProjectIdInTimeRange.mockResolvedValueOnce([]);
+
+    await getTrustAdjustedQfRankings({ projectId: 'proj-custom-round', roundId: '2026-09', page: 1, limit: 20 });
+
+    expect(mockFindDonationsByProjectIdInTimeRange).toHaveBeenCalledWith('proj-custom-round', startAt, endAt);
   });
 });
 

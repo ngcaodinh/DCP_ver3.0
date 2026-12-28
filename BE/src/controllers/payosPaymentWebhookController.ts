@@ -6,10 +6,14 @@ import { handleGuestDepositWebhook } from './guestDepositController';
 import { handleGuestPayosWebhook } from './guestPayosWebhookController';
 import { findGuestDepositByOrderCodeRepo } from '../repositories/guestDepositRepository';
 import { findGuestPayosDonationByOrderCode } from '../repositories/guestPayosDonationRepository';
+import { findDaoFundingByOrderCode } from '../models/daoFundingModel';
+import { handleDaoFundingWebhook } from './daoFundingController';
+import { findOperatingFundingByOrderCode } from '../models/operatingFundingModel';
+import { handleOperatingFundingWebhook } from './operatingFundingController';
 
 const logger = getLogger();
 
-type PaymentWebhookFlow = 'ACCOUNT_DEPOSIT' | 'GUEST_DEPOSIT' | 'GUEST_DONATION';
+type PaymentWebhookFlow = 'ACCOUNT_DEPOSIT' | 'GUEST_DEPOSIT' | 'GUEST_DONATION' | 'DAO_FUNDING' | 'OPERATING_FUNDING';
 
 /**
  * Hàm chuẩn hóa object data trong payload webhook PayOS.
@@ -59,16 +63,20 @@ function extractWebhookOrderCode(payload: unknown): string {
  * Mục đích: chỉ chuyển tiếp khi orderCode thuộc duy nhất một giao dịch để tránh xử lý nhầm hoặc mint sai.
  */
 async function resolvePaymentWebhookFlow(orderCode: string): Promise<PaymentWebhookFlow | null> {
-  const [accountDeposit, guestDeposit, guestDonation] = await Promise.all([
+  const [accountDeposit, guestDeposit, guestDonation, daoFunding, operatingFunding] = await Promise.all([
     findDepositTransactionByOrderCode(orderCode),
     findGuestDepositByOrderCodeRepo(orderCode),
-    findGuestPayosDonationByOrderCode(orderCode)
+    findGuestPayosDonationByOrderCode(orderCode),
+    findDaoFundingByOrderCode(orderCode),
+    findOperatingFundingByOrderCode(orderCode)
   ]);
 
   const matchedFlowList: PaymentWebhookFlow[] = [
     ...(accountDeposit ? ['ACCOUNT_DEPOSIT'] as const : []),
     ...(guestDeposit ? ['GUEST_DEPOSIT'] as const : []),
-    ...(guestDonation ? ['GUEST_DONATION'] as const : [])
+    ...(guestDonation ? ['GUEST_DONATION'] as const : []),
+    ...(daoFunding ? ['DAO_FUNDING'] as const : []),
+    ...(operatingFunding ? ['OPERATING_FUNDING'] as const : [])
   ];
 
   if (matchedFlowList.length !== 1) {
@@ -90,7 +98,7 @@ export async function handlePayosPaymentWebhookHealth(_request: Request, respons
 }
 
 /**
- * Hàm điều phối webhook thanh toán PayOS cho ba luồng nạp tiền.
+ * Hàm điều phối webhook cho các luồng nạp token, dự trữ DAO và kinh phí vận hành riêng.
  * Mục đích: dùng một callback công khai nhưng vẫn giữ kiểm tra checksum và nghiệp vụ riêng của từng luồng.
  */
 export async function handlePayosPaymentWebhook(request: Request, response: Response): Promise<void> {
@@ -113,6 +121,16 @@ export async function handlePayosPaymentWebhook(request: Request, response: Resp
 
   if (paymentWebhookFlow === 'GUEST_DEPOSIT') {
     await handleGuestDepositWebhook(request, response);
+    return;
+  }
+
+  if (paymentWebhookFlow === 'DAO_FUNDING') {
+    await handleDaoFundingWebhook(request, response);
+    return;
+  }
+
+  if (paymentWebhookFlow === 'OPERATING_FUNDING') {
+    await handleOperatingFundingWebhook(request, response);
     return;
   }
 

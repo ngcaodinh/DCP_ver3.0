@@ -59,6 +59,6 @@ export async function countProjectChallengesByProjectRoundFromRepository(project
 }
 
 /** Đếm quota khiếu nại theo ngày, tách khỏi service để dễ thay bằng storage phân tán sau này. */
-export async function countProjectChallengesByUserSinceFromRepository(userId: string, from: Date): Promise<number> {
-  return countProjectChallengesByUserSince(userId, from);
+export async function countProjectChallengesByUserSinceFromRepository(userId: string, from: Date, session?: ClientSession): Promise<number> {
+  return countProjectChallengesByUserSince(userId, from, session);
 }

@@ -14,6 +14,7 @@ import { countProjectChallengesByProjectRoundFromRepository, findProjectChalleng
 import { findProjectById, findProjectsByIdList, findProjectsByStatusFromRepository } from '../repositories/projectRepository';
 import { findPendingProjectArbitrationsFromRepository, findProjectArbitrationByIdFromRepository } from '../repositories/projectArbitrationRepository';
 import { submitAuditorFieldReport } from '../services/auditorFieldReport.service';
+import { getPendingFieldVerificationBatches } from '../services/disbursementFieldVerification.service';
 import { prepareArbitrationVoteSignature, recoverDeadLetterProjectArbitrationOnChainDecision, voteOnArbitration } from '../services/projectArbitration.service';
 import { recordAdminAuditLog } from '../services/audit-log.service';
 import { retryFailedProjectActivation } from '../services/projectActivation.service';
@@ -248,9 +249,10 @@ export async function handleGetAuditorPendingProjects(request: AuthenticatedRequ
 export async function handleGetAuditorActiveProjects(request: AuthenticatedRequest, response: Response): Promise<void> {
   try {
     const activeProjects = await findProjectsByStatusFromRepository('ACTIVE');
-    const [reports, organizations] = await Promise.all([
+    const [reports, organizations, pendingBatches] = await Promise.all([
       findAuditorFieldReportsByProjectIdsFromRepository(activeProjects.map(project => project.projectId)),
-      findUsersByIds(activeProjects.map(project => project.organizationId))
+      findUsersByIds(activeProjects.map(project => project.organizationId)),
+      getPendingFieldVerificationBatches(activeProjects.map(project => project.projectId))
     ]);
     const reportByProjectId = new Map(reports.map(report => [report.projectId, report]));
     const organizationByUserId = new Map(organizations.map(organization => [organization.id, organization]));
@@ -259,6 +261,7 @@ export async function handleGetAuditorActiveProjects(request: AuthenticatedReque
       const organization = organizationByUserId.get(project.organizationId);
       return {
         projectId: project.projectId, name: project.name,
+        pendingFieldVerificationBatchIndex: pendingBatches.get(project.projectId) ?? null,
         organizationName: organization?.organizationName || organization?.fullName || 'Tổ chức chưa xác định', milestonePlan: project.milestonePlan || [],
         fieldReport: report ? {
           reportId: report.reportId, auditorLabel: `Kiểm toán viên #${report.auditorUserId.slice(-6)}`,

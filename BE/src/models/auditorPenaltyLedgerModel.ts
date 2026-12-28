@@ -1,4 +1,4 @@
-import mongoose, { Schema } from 'mongoose';
+import mongoose, { Schema, type ClientSession } from 'mongoose';
 
 export type AuditorPenaltyLedgerEntryType = 'PENALTY' | 'REWARD';
 export type AuditorPenaltyLedgerStatus = 'PENDING' | 'COMPLETED';
@@ -54,14 +54,14 @@ export async function appendAuditorLedgerEntry(entry: AuditorPenaltyLedgerEntry)
 }
 
 /** Giành ledger PENDING trước side effect on-chain; REWARD tách theo Auditor còn PENALTY giữ một dòng mỗi biên bản. */
-export async function claimAuditorLedgerEntry(entry: AuditorPenaltyLedgerEntry): Promise<boolean> {
+export async function claimAuditorLedgerEntry(entry: AuditorPenaltyLedgerEntry, session?: ClientSession): Promise<boolean> {
   const identity = entry.entryType === 'REWARD'
     ? { fieldReportId: entry.fieldReportId, entryType: entry.entryType, auditorUserId: entry.auditorUserId }
     : { fieldReportId: entry.fieldReportId, entryType: entry.entryType };
   const result = await AuditorPenaltyLedgerModel.updateOne(
     identity,
     { $setOnInsert: entry },
-    { upsert: true }
+    { upsert: true, ...(session ? { session } : {}) }
   ).exec();
   return result.upsertedCount === 1;
 }
@@ -80,6 +80,18 @@ export async function completeAuditorLedgerEntry(
     identity,
     { $set: { status: 'COMPLETED', txHash } }
   ).exec();
+}
+
+/** Xác nhận đúng khoản phạt 5/5; thiếu sổ hoặc sai nội dung không được báo hoàn tất giả. */
+export async function confirmCommitteeAuditorPenalty(
+  penalty: { fieldReportId: string; auditorUserId: string; amount: string; reasonCode: string },
+  txHash: string
+): Promise<boolean> {
+  const result = await AuditorPenaltyLedgerModel.updateOne({
+    ...penalty, entryType: 'PENALTY',
+    $or: [{ status: 'PENDING', txHash: null }, { status: 'COMPLETED', txHash }]
+  }, { $set: { status: 'COMPLETED', txHash } }).exec();
+  return result.matchedCount === 1;
 }
 
 /** Lấy các khoản thưởng đã qua thời gian chờ để worker cộng DCT vào ví Auditor. */
@@ -114,7 +126,7 @@ export async function findAuditorLedgerEntryByFieldReportAndType(
 
 /** Đếm khoản phạt trên index để áp dụng quy tắc cấm sau số lần vi phạm cho phép. */
 export async function countAuditorPenalties(auditorUserId: string): Promise<number> {
-  return AuditorPenaltyLedgerModel.countDocuments({ auditorUserId, entryType: 'PENALTY' }).exec();
+  return AuditorPenaltyLedgerModel.countDocuments({ auditorUserId, entryType: 'PENALTY', status: 'COMPLETED' }).exec();
 }
 
 /** Liệt kê sổ cái theo thứ tự mới nhất, có thể lọc loại nghiệp vụ để tận dụng index compound. */

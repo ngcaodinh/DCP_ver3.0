@@ -1,8 +1,86 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Job } from 'bull';
 import type { NotificationJobData } from '../../queues/notificationQueue';
+import type { Notification } from '../../models/notificationModel';
 
 const reportTerminalErrorMock = vi.hoisted(() => vi.fn());
+
+describe('CERF partial delivery recovery', () => {
+  let stored: Notification;
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    stored = { notificationId: 'NOTI-001', userId: 'user-1', notificationType: 'CERF_SIGNATURE_REQUIRED', title: 'Ký CERF', content: 'Hồ sơ cần ký', isRead: false,
+      metadata: { expiresAt: new Date(Date.now() + 60000).toISOString() }, channels: ['IN_APP', 'EMAIL'], priority: 'CRITICAL',
+      deliveryStatus: { IN_APP: 'SENT', EMAIL: 'FAILED', PUSH: 'PENDING', SMS: 'PENDING' }, deliveryState: 'PARTIAL', attempts: 1, createdAt: new Date(), updatedAt: new Date() };
+    const queue = await import('../../queues/notificationQueue');
+    const service = await import('../../services/notificationService');
+    const auth = await import('../../models/authModel');
+    vi.mocked(queue.isUserThrottled).mockResolvedValue(false);
+    vi.mocked(queue.enqueueNotification).mockResolvedValue({ enqueued: true, jobId: 'retry' });
+    vi.mocked(service.findNotificationById).mockImplementation(async () => stored);
+    vi.mocked(service.updateNotificationDeliveryStatus).mockImplementation(async input => { Object.assign(stored, input); });
+    vi.mocked(service.computeDeliveryState).mockReturnValue('PARTIAL');
+    vi.mocked(auth.findUserNotificationContext).mockResolvedValue({ userId: 'user-1', userEmail: 'member@example.test', fcmDeviceToken: undefined, phoneNumber: undefined });
+  });
+
+  it('retry email lỗi dù IN_APP đã thành công và giữ nguyên trạng thái đã gửi', async () => {
+    const queue = await import('../../queues/notificationQueue');
+    const { dispatchNotification } = await import('../../services/notificationDispatcher.service');
+    const { startNotificationWorker } = await import('../../workers/notification.worker');
+    vi.mocked(dispatchNotification).mockResolvedValue({ notificationId: 'NOTI-001', channelResults: [{ channel: 'EMAIL', result: { success: false, channel: 'EMAIL', errorMessage: 'SMTP down', retryable: true } }], deliveryState: 'FAILED', totalAttempts: 1 });
+    const processorQueue = { process: vi.fn(), on: vi.fn() };
+    vi.mocked(queue.getNotificationQueue).mockReturnValue(processorQueue as never);
+    startNotificationWorker();
+    const processJob = processorQueue.process.mock.calls[0][1] as (job: Job<NotificationJobData>) => Promise<unknown>;
+    await processJob(buildJob({ notificationType: 'CERF_SIGNATURE_REQUIRED' }));
+    expect(queue.enqueueNotification).toHaveBeenCalledWith(expect.objectContaining({ attemptNumber: 2 }), expect.anything());
+    expect(stored.deliveryStatus).toMatchObject({ IN_APP: 'SENT', EMAIL: 'PENDING' });
+    expect(dispatchNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('đã gửi đủ thì không dispatch lại; email thành công ở retry chỉ gửi kênh còn thiếu', async () => {
+    const { dispatchNotification } = await import('../../services/notificationDispatcher.service');
+    const { processNotificationJob } = await import('../../workers/notification.worker');
+    vi.mocked(dispatchNotification).mockResolvedValue({ notificationId: 'NOTI-001', channelResults: [{ channel: 'EMAIL', result: { success: true, channel: 'EMAIL' } }], deliveryState: 'DELIVERED', totalAttempts: 1 });
+    await processNotificationJob(buildJob({ notificationType: 'CERF_SIGNATURE_REQUIRED', attemptNumber: 2 }));
+    expect(stored.deliveryStatus).toMatchObject({ IN_APP: 'SENT', EMAIL: 'SENT' });
+    await processNotificationJob(buildJob({ notificationType: 'CERF_SIGNATURE_REQUIRED', attemptNumber: 2 }));
+    expect(dispatchNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('hết hạn ký thì bỏ các kênh chưa gửi, không gửi lời mời hết hiệu lực', async () => {
+    const { dispatchNotification } = await import('../../services/notificationDispatcher.service');
+    const { processNotificationJob } = await import('../../workers/notification.worker');
+    stored.metadata.expiresAt = new Date(0).toISOString();
+    await processNotificationJob(buildJob({ notificationType: 'CERF_SIGNATURE_REQUIRED' }));
+    expect(stored.deliveryStatus).toMatchObject({ IN_APP: 'SENT', EMAIL: 'SKIPPED' });
+    expect(dispatchNotification).not.toHaveBeenCalled();
+  });
+
+  it('hết retry chuyển DLQ nhưng không đổi IN_APP đã gửi thành thất bại', async () => {
+    const queue = await import('../../queues/notificationQueue');
+    const { dispatchNotification } = await import('../../services/notificationDispatcher.service');
+    const { startNotificationWorker } = await import('../../workers/notification.worker');
+    vi.mocked(dispatchNotification).mockResolvedValue({ notificationId: 'NOTI-001', channelResults: [{ channel: 'EMAIL', result: { success: false, channel: 'EMAIL', errorMessage: 'SMTP down', retryable: true } }], deliveryState: 'FAILED', totalAttempts: 1 });
+    const processorQueue = { process: vi.fn(), on: vi.fn() };
+    vi.mocked(queue.getNotificationQueue).mockReturnValue(processorQueue as never);
+    startNotificationWorker();
+    const processJob = processorQueue.process.mock.calls[0][1] as (job: Job<NotificationJobData>) => Promise<unknown>;
+    await processJob(buildJob({ notificationType: 'CERF_SIGNATURE_REQUIRED', attemptNumber: 3 }));
+    expect(stored.deliveryStatus).toMatchObject({ IN_APP: 'SENT', EMAIL: 'FAILED' });
+    expect(queue.moveNotificationToDLQ).toHaveBeenCalledOnce();
+    expect(queue.enqueueNotification).not.toHaveBeenCalled();
+  });
+
+  it('job phục hồi hết hạn không gửi email dù bản ghi cũ chưa có expiresAt', async () => {
+    const { dispatchNotification } = await import('../../services/notificationDispatcher.service');
+    const { processNotificationJob } = await import('../../workers/notification.worker');
+    stored.metadata = {};
+    await processNotificationJob(buildJob({ notificationType: 'CERF_SIGNATURE_REQUIRED', metadata: { expiresAt: new Date(0).toISOString() } }));
+    expect(stored.deliveryStatus).toMatchObject({ IN_APP: 'SENT', EMAIL: 'SKIPPED' });
+    expect(dispatchNotification).not.toHaveBeenCalled();
+  });
+});
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 vi.mock('../../config/redis', () => ({

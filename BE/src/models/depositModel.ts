@@ -1,6 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 
 export type DepositStatus = 'PENDING_PAYMENT' | 'PAYMENT_CONFIRMED' | 'MINT_COMPLETED' | 'FAILED';
+export const DEPOSIT_MINT_RECOVERY_INTERVAL_MS = 60000;
 
 export type DepositTransaction = {
   id: string;
@@ -20,6 +21,9 @@ export type DepositTransaction = {
   paymentConfirmedAt: Date | null;
   mintCompletedAt: Date | null;
   webhookProcessedAt: Date | null;
+  mintChainId?: number | null;
+  mintTokenAddress?: string | null;
+  mintRecoveryCheckedAt?: Date | null;
 };
 
 const depositTransactionSchema = new Schema<DepositTransaction>({
@@ -39,7 +43,10 @@ const depositTransactionSchema = new Schema<DepositTransaction>({
   updatedAt: { type: Date, required: true },
   paymentConfirmedAt: { type: Date, default: null },
   mintCompletedAt: { type: Date, default: null },
-  webhookProcessedAt: { type: Date, default: null }
+  webhookProcessedAt: { type: Date, default: null },
+  mintChainId: { type: Number, default: null },
+  mintTokenAddress: { type: String, default: null },
+  mintRecoveryCheckedAt: { type: Date, default: null }
 });
 
 const DepositTransactionModel = mongoose.model<DepositTransaction>('DepositTransaction', depositTransactionSchema);
@@ -121,15 +128,34 @@ export async function calculateMintCompletedTokenBalanceByUserId(userId: string)
 }
 
 /**
- * Hàm cập nhật giao dịch nạp tiền.
- * Mục đích: đồng bộ trạng thái thanh toán và trạng thái mint on-chain.
+ * Chuyển trạng thái chỉ khi bản gốc và tuple tiền/ví chưa đổi trong Mongo.
+ * Trả null khi request khác đã thắng; không cho bản đọc cũ ghi đè receipt hoặc sửa nguồn tiền.
  */
-export async function updateDepositTransaction(transaction: DepositTransaction): Promise<DepositTransaction> {
-  const updatedTransaction = await DepositTransactionModel.findOneAndUpdate(
-    { id: transaction.id },
-    transaction,
-    { returnDocument: 'after' }
-  ).exec();
+export async function updateDepositTransaction(
+  transaction: DepositTransaction,
+  previous: DepositTransaction
+): Promise<DepositTransaction | null> {
+  return DepositTransactionModel.findOneAndUpdate(
+    { id: previous.id, orderCode: previous.orderCode, userId: previous.userId,
+      walletAddress: previous.walletAddress, amountVnd: previous.amountVnd, tokenAmount: previous.tokenAmount,
+      status: previous.status, updatedAt: previous.updatedAt, failureReason: previous.failureReason,
+      onChainTransactionHash: previous.onChainTransactionHash,
+      mintChainId: previous.mintChainId ?? null, mintTokenAddress: previous.mintTokenAddress ?? null },
+    { $set: { status: transaction.status, updatedAt: transaction.updatedAt,
+      paymentConfirmedAt: transaction.paymentConfirmedAt, webhookProcessedAt: transaction.webhookProcessedAt,
+      payosTransactionId: transaction.payosTransactionId, onChainTransactionHash: transaction.onChainTransactionHash,
+      mintCompletedAt: transaction.mintCompletedAt, failureReason: transaction.failureReason,
+      mintChainId: transaction.mintChainId ?? null, mintTokenAddress: transaction.mintTokenAddress ?? null } },
+    { returnDocument: 'after', runValidators: true }
+  ).lean<DepositTransaction>().exec();
+}
 
-  return (updatedTransaction?.toObject() as DepositTransaction) || transaction;
+/** Giới hạn một lần đọc phục hồi mỗi phút giữa các backend, không đổi version trạng thái đang mint. */
+export async function claimDepositMintRecovery(previous: DepositTransaction): Promise<DepositTransaction | null> {
+  const now = new Date();
+  return DepositTransactionModel.findOneAndUpdate({ id: previous.id, orderCode: previous.orderCode, userId: previous.userId, status: previous.status,
+    updatedAt: previous.updatedAt, walletAddress: previous.walletAddress, amountVnd: previous.amountVnd,
+    tokenAmount: previous.tokenAmount, mintChainId: previous.mintChainId, mintTokenAddress: previous.mintTokenAddress,
+    $or: [{ mintRecoveryCheckedAt: null }, { mintRecoveryCheckedAt: { $lte: new Date(now.getTime() - DEPOSIT_MINT_RECOVERY_INTERVAL_MS) } }] },
+  { $set: { mintRecoveryCheckedAt: now } }, { returnDocument: 'after' }).lean<DepositTransaction>().exec();
 }

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   findAuditorFieldReportGeofenceMetadataByProjectIds: vi.fn(),
   findUsersByIds: vi.fn(),
   findDisbursementsByProjectIds: vi.fn(),
+  findDisbursementFieldVerificationsByIds: vi.fn(),
   findAuditorFieldReportsByProjectIds: vi.fn(),
   findGeofencesByProjectIds: vi.fn(),
   findLatestSubmissionsByOrganizationIds: vi.fn(),
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../models/authModel', () => ({ findUsersByIds: mocks.findUsersByIds }));
+vi.mock('../../models/disbursementFieldVerificationModel', () => ({ findDisbursementFieldVerificationsByIds: mocks.findDisbursementFieldVerificationsByIds }));
 vi.mock('../../models/disbursementModel', () => ({
   findDisbursementsByProjectIds: mocks.findDisbursementsByProjectIds,
   countPendingDisbursementsByProjectIds: mocks.countPendingDisbursementsByProjectIds
@@ -91,6 +93,7 @@ describe('getExecutiveActiveProjectDetails', () => {
     mocks.findUsersByIds.mockResolvedValue([]);
     mocks.findGeofencesByProjectIds.mockResolvedValue([{ projectId: 'project-1', polygon: [] }]);
     mocks.findDisbursementsByProjectIds.mockResolvedValue([]);
+    mocks.findDisbursementFieldVerificationsByIds.mockResolvedValue([]);
     mocks.countPendingDisbursementsByProjectIds.mockResolvedValue(new Map());
     mocks.countAuditorFieldReportsByProjectIds.mockResolvedValue(new Map());
     mocks.findAuditorFieldReportGeofenceMetadataByProjectIds.mockResolvedValue([]);
@@ -145,6 +148,28 @@ describe('getExecutiveActiveProjectDetails', () => {
       evidencePhotos: [expect.objectContaining({ cid: 'cid-listing-verification', source: 'AUDITOR_LISTING_VERIFICATION' })]
     })]);
     expect(detail?.evidencePhotos).toEqual([expect.objectContaining({ cid: 'cid-listing-verification', source: 'AUDITOR_LISTING_VERIFICATION' })]);
+  });
+
+  it('đưa ảnh biên bản đúng đợt vào cảnh báo GPS trước khi Ủy ban ký', async () => {
+    mocks.distanceFromPointToPolygonMeters.mockReset().mockReturnValue(800);
+    mocks.findAuditorFieldReportsByProjectIds.mockResolvedValue([]);
+    mocks.findDisbursementsByProjectIds.mockResolvedValue([{ projectId: 'project-1', requestId: 'DS-1', fieldVerificationId: 'FV-2', batchIndex: 2, evidencePhotos: [] }]);
+    mocks.findDisbursementFieldVerificationsByIds.mockResolvedValue([{ verificationId: 'FV-2', projectId: 'project-1', batchIndex: 2, consumedByDisbursementRequestId: 'DS-1', photos: [createFieldPhoto('cid-batch-critical')] }]);
+    const detail = (await getExecutiveActiveProjectDetails(['project-1'])).get('project-1');
+    expect(mocks.findDisbursementFieldVerificationsByIds).toHaveBeenCalledWith(['FV-2']);
+    expect(detail?.evidencePhotos).toEqual([expect.objectContaining({ cid: 'cid-batch-critical', source: 'DISBURSEMENT_FIELD_VERIFICATION' })]);
+    expect(detail?.highestDeviationLevel).toBe('CRITICAL');
+  });
+
+  it.each(['missing', 'wrong-project', 'wrong-batch', 'wrong-owner'])('từ chối biên bản sai liên kết: %s', async mismatch => {
+    mocks.findAuditorFieldReportsByProjectIds.mockResolvedValue([]);
+    mocks.findDisbursementsByProjectIds.mockResolvedValue([{ projectId: 'project-1', requestId: 'DS-1', fieldVerificationId: 'FV-2', batchIndex: 2, evidencePhotos: [] }]);
+    mocks.findDisbursementFieldVerificationsByIds.mockResolvedValue(mismatch === 'missing' ? [] : [{
+      verificationId: 'FV-2', projectId: mismatch === 'wrong-project' ? 'other-project' : 'project-1',
+      batchIndex: mismatch === 'wrong-batch' ? 3 : 2,
+      consumedByDisbursementRequestId: mismatch === 'wrong-owner' ? 'DS-other' : 'DS-1', photos: []
+    }]);
+    await expect(getExecutiveActiveProjectDetails(['project-1'])).rejects.toMatchObject({ errorCode: 'FIELD_VERIFICATION_REQUIRED' });
   });
 
   it('trả NO_GEOFENCE và không gọi phép tính hình học khi ảnh không có geofence', () => {

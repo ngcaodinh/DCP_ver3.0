@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// Cổng thứ tự có test transaction riêng; nhóm này chỉ kiểm tra xác nhận rủi ro GPS.
+vi.mock('../../services/disbursementQueueGate.service', () => ({ openDisbursementPriorityVote: vi.fn().mockResolvedValue(undefined) }));
 
 const mocks = vi.hoisted(() => ({
   findDisbursementCommitteeVoteByRequestId: vi.fn(),

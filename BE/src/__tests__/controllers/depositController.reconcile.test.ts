@@ -7,7 +7,8 @@ const mocks = vi.hoisted(() => ({
   findDepositTransactionByOrderCode: vi.fn(),
   findUserById: vi.fn(),
   getDepositTransactionStatus: vi.fn(),
-  reconcilePendingDepositPayment: vi.fn()
+  reconcilePendingDepositPayment: vi.fn(),
+  recoverDepositMintReceipt: vi.fn()
 }));
 
 vi.mock('../../config/logger', () => ({
@@ -22,7 +23,8 @@ vi.mock('../../services/depositService', () => ({
   createDepositRequest: mocks.createDepositRequest,
   getDepositTransactionStatus: mocks.getDepositTransactionStatus,
   processDepositWebhook: vi.fn(),
-  reconcilePendingDepositPayment: mocks.reconcilePendingDepositPayment
+  reconcilePendingDepositPayment: mocks.reconcilePendingDepositPayment,
+  recoverDepositMintReceipt: mocks.recoverDepositMintReceipt
 }));
 vi.mock('ethers', () => ({
   ethers: {
@@ -86,6 +88,8 @@ function createDepositRequestWithFlow(paymentFlow: unknown): Request {
 describe('handleGetDepositStatus - PayOS reconciliation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.findDepositTransactionByOrderCode.mockResolvedValue(createDepositTransaction());
+    mocks.recoverDepositMintReceipt.mockImplementation(async transaction => transaction);
   });
 
   it('đối soát và trả trạng thái mint khi chủ giao dịch yêu cầu recovery', async () => {
@@ -116,6 +120,26 @@ describe('handleGetDepositStatus - PayOS reconciliation', () => {
     await handleGetDepositStatus(createRequest('user-other'), response);
 
     expect(response.status).toHaveBeenCalledWith(403);
+    expect(mocks.reconcilePendingDepositPayment).not.toHaveBeenCalled();
+  });
+
+  it('poll của người khác không được đánh timeout hoặc chạy phục hồi receipt', async () => {
+    const response = createResponse();
+    await handleGetDepositStatus(createRequest('user-other', false), response);
+    expect(response.status).toHaveBeenCalledWith(403);
+    expect(mocks.getDepositTransactionStatus).not.toHaveBeenCalled();
+    expect(mocks.recoverDepositMintReceipt).not.toHaveBeenCalled();
+  });
+
+  it('poll của chủ giao dịch trả receipt khôi phục và không xuất metadata deployment nội bộ', async () => {
+    const pending = { ...createDepositTransaction(), status: 'PAYMENT_CONFIRMED' as const, paymentConfirmedAt: new Date() };
+    mocks.getDepositTransactionStatus.mockResolvedValue(pending);
+    mocks.recoverDepositMintReceipt.mockResolvedValue({ ...pending, status: 'MINT_COMPLETED', onChainTransactionHash: '0xrecovered', mintChainId: 80002, mintTokenAddress: 'internal-token' });
+    const response = createResponse();
+    await handleGetDepositStatus(createRequest('user-001', false), response);
+    expect(mocks.recoverDepositMintReceipt).toHaveBeenCalledWith(pending);
+    expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'MINT_COMPLETED', onChainTransactionHash: '0xrecovered' }));
+    expect(JSON.stringify(vi.mocked(response.json).mock.calls)).not.toContain('mintTokenAddress');
     expect(mocks.reconcilePendingDepositPayment).not.toHaveBeenCalled();
   });
 

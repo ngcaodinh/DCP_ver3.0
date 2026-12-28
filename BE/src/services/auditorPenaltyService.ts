@@ -12,14 +12,14 @@ import { buildAuditorPenaltyReasonCode } from '../utils/auditorStakingReasonCode
 
 export { buildAuditorPenaltyReasonCode } from '../utils/auditorStakingReasonCode';
 
-/** Áp dụng phạt một lần: slash phần cọc còn active và ghi nợ phần đã chuyển sang pending withdrawal. */
+/** Ghi khoản phạt chờ 5/5 khi dùng Executor; đường legacy chỉ dành cho môi trường chưa cutover. */
 export async function applyAuditorPenalty(input: {
   auditorUserId: string;
   fieldReportId: string;
   fieldCaseId: string;
   milestoneIndex: number;
   amountVnd: number;
-}): Promise<{ applied: boolean; collectedOnChainVnd: number; penaltyDebtVnd: number; txHash: string | null }> {
+}): Promise<{ applied: boolean; collectedOnChainVnd: number; penaltyDebtVnd: number; txHash: string | null; awaitingCommittee?: boolean }> {
   if (!Number.isSafeInteger(input.amountVnd) || input.amountVnd <= 0 || !Number.isInteger(input.milestoneIndex) || input.milestoneIndex < 0) {
     throw new ApplicationError('Dữ liệu phạt cọc không hợp lệ.', 400, 'VALIDATION_ERROR');
   }
@@ -46,6 +46,10 @@ export async function applyAuditorPenalty(input: {
   }
 
   await initializeAuditorStakeGuard(input.auditorUserId);
+  if (process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) {
+    // Có cấu hình Executor thì oracle tuyệt đối không được tự slash hoặc ghi nợ thay cho phán quyết năm ghế.
+    return { applied: false, collectedOnChainVnd: 0, penaltyDebtVnd: 0, txHash: null, awaitingCommittee: true };
+  }
   const contract = getReadOnlyAuditorStakingContract();
   const activeStake = await contract.stakedBalance(user.walletAddress) as bigint;
   const requestedAmount = BigInt(input.amountVnd);

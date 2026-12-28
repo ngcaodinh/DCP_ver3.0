@@ -8,6 +8,7 @@
  * Chỉ các event này mới trigger EMAIL channel; các event khác chỉ IN_APP.
  */
 export const EMAIL_ALLOWLIST_EVENT_TYPES = [
+  'CERF_SIGNATURE_REQUIRED',
   'LARGE_DONATION',
   'DISBURSEMENT_COMPLETED',
   'MANUAL_REVIEW_ESCALATION',
@@ -64,6 +65,7 @@ export const DEFAULT_UNSUBSCRIBE_BASE_URL = 'http://localhost:3000/settings/noti
  * Single source of truth — thêm/sửa template chỉ cần update map này.
  */
 export const NOTIFICATION_EMAIL_TEMPLATE_MAP: Record<string, string> = {
+  CERF_SIGNATURE_REQUIRED: 'cerf-signature-required',
   LARGE_DONATION: 'large-donation',
   DISBURSEMENT_COMPLETED: 'disbursement-completed',
   MANUAL_REVIEW_ESCALATION: 'manual-review-escalation',
@@ -95,6 +97,8 @@ export function getResolvedUnsubscribeBaseUrl(): string {
  * Single source of truth — tránh duplicate array rải rác nhiều nơi.
  */
 export const VISIBLE_NOTIFICATION_TYPES = [
+  'CERF_POST_AUDIT_OVERDUE',
+  'CERF_SIGNATURE_REQUIRED',
   'DONATION_RECEIVED',
   'DISBURSEMENT_SIGNED',
   'LARGE_DONATION',

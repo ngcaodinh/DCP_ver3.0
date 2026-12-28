@@ -25,7 +25,8 @@ const mocks = vi.hoisted(() => ({
   loggerInfo: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn(),
-  findUsersByRole: vi.fn()
+  findUsersByRole: vi.fn(),
+  relayExecutor: vi.fn()
 }));
 
 vi.mock('../../config/logger', () => ({
@@ -64,6 +65,7 @@ vi.mock('../../services/disbursementCommitteeVoting.service', () => ({
   ensureExecutiveCommitteeRosterReady: mocks.ensureCommitteeRoster
 }));
 vi.mock('../../services/notificationService', () => ({ createUserNotification: mocks.createUserNotification }));
+vi.mock('../../services/disbursementExecutorRelay.service', () => ({ relayExecutorDisbursementDecision: mocks.relayExecutor }));
 vi.mock('ethers', () => ({
   ethers: {
     JsonRpcProvider: vi.fn(),
@@ -141,6 +143,17 @@ function makeArbitrationRequiringResign(overrides: Record<string, unknown> = {})
 }
 
 describe('committeeDecisionRelayerWorker', () => {
+  it('đối soát Executor trước khi yêu cầu ký lại chữ ký hết hạn', async () => {
+    vi.stubEnv('DISBURSEMENT_EXECUTOR_ADDRESS', '0x2222222222222222222222222222222222222222');
+    mocks.findResolvedDisbursements.mockResolvedValue([makeResolvedDisbursement({ votes: [] })]);
+    mocks.relayExecutor.mockResolvedValue('ALREADY_RECORDED');
+    try {
+      await runCommitteeDecisionRelayerCycle();
+      expect(mocks.relayExecutor).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'REQ-1', selection: { status: 'WAITING_SIGNATURES' } }));
+      expect(mocks.markDisbursementNeedsResign).not.toHaveBeenCalled();
+      expect(mocks.recordDecision).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
   beforeEach(() => {
     vi.resetAllMocks();
     process.env.BLOCKCHAIN_RPC_URL = 'https://rpc.example.test';

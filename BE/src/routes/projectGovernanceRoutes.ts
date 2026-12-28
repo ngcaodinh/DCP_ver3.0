@@ -6,6 +6,7 @@ import { type AuthenticatedRequest } from '../middleware/authenticationMiddlewar
 import { createFreshRoleAuthorizationMiddleware } from '../middleware/roleAuthorizationMiddleware';
 import { createRateLimitMiddleware } from '../middleware/rateLimitMiddleware';
 import { PROJECT_CHALLENGE_DAILY_LIMIT } from '../constants/projectListingPolicy';
+import { handleListActiveProjectChallenges } from '../controllers/activeProjectChallengeController';
 
 /** Khởi tạo các route quản trị tách biệt để không làm phình project router cũ. */
 export function createProjectGovernanceRoutes(): Router {
@@ -19,6 +20,7 @@ export function createProjectGovernanceRoutes(): Router {
   router.post('/auditor/field-report', authenticationMiddleware, createFreshRoleAuthorizationMiddleware([AUDITOR_ROLE]), createRateLimitMiddleware(10, 60 * 60 * 1000, { bucketName: 'auditor:field-report' }), handleSubmitAuditorFieldReport);
   router.get('/auditor/pending-projects', authenticationMiddleware, createFreshRoleAuthorizationMiddleware([AUDITOR_ROLE]), handleGetAuditorPendingProjects);
   router.get('/auditor/active-projects', authenticationMiddleware, createFreshRoleAuthorizationMiddleware([AUDITOR_ROLE]), handleGetAuditorActiveProjects);
+  router.get('/auditor/active-challenges', authenticationMiddleware, createFreshRoleAuthorizationMiddleware([AUDITOR_ROLE]), handleListActiveProjectChallenges);
   router.get('/auditor/field-reports', authenticationMiddleware, createFreshRoleAuthorizationMiddleware([AUDITOR_ROLE]), handleGetAuditorFieldReport);
   router.get('/auditor/my-field-reports', authenticationMiddleware, handleGetMyAuditorFieldReports);
   router.get('/auditor/my-listing-records', authenticationMiddleware, handleGetMyAuditorListingRecords);

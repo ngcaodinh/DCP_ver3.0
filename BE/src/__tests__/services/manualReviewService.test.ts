@@ -198,6 +198,18 @@ describe('manualReviewService', () => {
     vi.useRealTimers();
   });
 
+  it.each(['approve', 'reject'])('Executor không được manual %s chỉ từ FAILED/not-found', async action => {
+    vi.mocked(queueModel.acquireManualReviewActionLease).mockResolvedValue(makeQueue());
+    vi.mocked(disbursementModel.findDisbursementByRequestId).mockResolvedValue(makeDisbursement({ executorAddress: '0x1111111111111111111111111111111111111111' }));
+    await expect(action === 'approve' ? manualApprove('DS-001', 'admin-001') : manualReject('DS-001', 'admin-001', 'Chưa xác định được kết quả chuyển tiền'))
+      .rejects.toMatchObject({ errorCode: 'RECONCILIATION_REQUIRED' });
+    expect(disbursementModel.updateDisbursementByRequestIdWithCondition).not.toHaveBeenCalled();
+    expect(adminActionOutboxModel.createAdminActionOutbox).not.toHaveBeenCalled();
+    expect(queueModel.resolveManualReviewQueue).not.toHaveBeenCalled();
+    expect(queueModel.releaseManualReviewActionLease).toHaveBeenCalled();
+    expect(payosService.getPayosTransferStatusByReferenceId).not.toHaveBeenCalled();
+  });
+
   it.each([
     { requestMode: 'NORMAL' as const, slaHours: 72 },
     { requestMode: 'EMERGENCY' as const, slaHours: 24 }
@@ -546,6 +558,16 @@ describe('manualReviewService', () => {
       overdueOnly: true,
       requestMode: 'EMERGENCY'
     });
+  });
+
+  it.each([null, '0x1111111111111111111111111111111111111111'])('exposes manual decision capability for executor %s', async (executorAddress) => {
+    vi.mocked(queueModel.findPendingManualReviewQueueByRequestId).mockResolvedValue(makeQueue());
+    vi.mocked(disbursementModel.findDisbursementByRequestId).mockResolvedValue(makeDisbursement({ executorAddress }));
+    const transferLogModel = await import('../../models/disbursementTransferModel');
+    vi.mocked(transferLogModel.findTransferLogsByRequestId).mockResolvedValue([]);
+    vi.mocked(auditLogModel.findAuditLogsByRequestId).mockResolvedValue([]);
+    const detail = await getManualReviewDetail('DS-001');
+    expect(detail.manualDecisionAllowed).toBe(!executorAddress);
   });
 
   it('masks beneficiary bank account on detail DTO', async () => {

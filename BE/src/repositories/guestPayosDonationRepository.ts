@@ -50,8 +50,9 @@ export async function findLatestGuestPayosDonationBySession(
     .exec();
 }
 
+/** Cập nhật theo trạng thái kỳ vọng khi claim callback để hai request không cùng khởi chạy mint/relay. */
 export async function updateGuestPayosDonation(
-  filter: { orderCode: string },
+  filter: { orderCode: string; status?: GuestPayosDonationStatus },
   update: Partial<GuestPayosDonation> & { updatedAt?: Date }
 ): Promise<GuestPayosDonation | null> {
   return GuestPayosDonationModel.findOneAndUpdate(

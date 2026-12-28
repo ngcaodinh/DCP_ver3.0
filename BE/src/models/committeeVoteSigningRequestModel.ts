@@ -9,6 +9,9 @@ export interface CommitteeVoteSigningRequest {
   voterUserId: string;
   decision: CommitteeVoteDecision;
   reasonCommitment: string;
+  chainId?: number;
+  verifyingContract?: string;
+  domainName?: string;
   committeeEpoch: string;
   nonce: string;
   deadline: Date;
@@ -24,6 +27,9 @@ const committeeVoteSigningRequestSchema = new Schema<CommitteeVoteSigningRequest
   voterUserId: { type: String, required: true },
   decision: { type: String, enum: ['APPROVE', 'REJECT', 'UPHOLD_PROJECT', 'REJECT_PROJECT'], required: true },
   reasonCommitment: { type: String, required: true, lowercase: true },
+  chainId: { type: Number },
+  verifyingContract: { type: String, lowercase: true },
+  domainName: { type: String },
   committeeEpoch: { type: String, required: true },
   nonce: { type: String, required: true },
   deadline: { type: Date, required: true, index: { expires: 0 } },

@@ -1,4 +1,4 @@
-import mongoose, { Schema } from 'mongoose';
+import mongoose, { Schema, type ClientSession } from 'mongoose';
 import { EVIDENCE_ASSURANCE_POLICY, type AssuranceLevel } from '../constants/evidenceAssurancePolicy';
 import type { EvidencePhotoModule } from './evidencePhotoRegistryModel';
 
@@ -24,7 +24,7 @@ export interface EvidencePostHocLocalizationRecord {
 /** Lưu hàng chờ hậu kiểm theo SHA-256 để mỗi ảnh chỉ có một lifecycle idempotent. */
 const evidencePostHocLocalizationSchema = new Schema<EvidencePostHocLocalizationRecord>({
   photoContentSha256: { type: String, required: true, unique: true },
-  module: { type: String, required: true, enum: ['PROJECT_CHALLENGE', 'AUDITOR_FIELD_REPORT', 'LISTING_VERIFICATION', 'DISBURSEMENT'] },
+  module: { type: String, required: true, enum: ['PROJECT_CHALLENGE', 'AUDITOR_FIELD_REPORT', 'LISTING_VERIFICATION', 'DISBURSEMENT', 'DISBURSEMENT_FIELD_VERIFICATION', 'CERF_POST_AUDIT'] },
   refId: { type: String, required: true, index: true },
   projectId: { type: String, required: true, index: true },
   fieldSessionId: { type: String, default: null, index: true },
@@ -46,12 +46,12 @@ export const EvidencePostHocLocalizationMongoModel = mongoose.models?.EvidencePo
   || mongoose.model<EvidencePostHocLocalizationRecord>('EvidencePostHocLocalization', evidencePostHocLocalizationSchema);
 
 /** Tạo hàng chờ idempotent; retry submit cùng ảnh không được tạo thêm công việc hậu kiểm. */
-export async function upsertEvidencePostHocLocalization(record: Omit<EvidencePostHocLocalizationRecord, 'attemptCount' | 'lastAttemptAt' | 'nextAttemptAt' | 'resolvedAssuranceLevel' | 'lastError' | 'createdAt' | 'updatedAt'>): Promise<void> {
+export async function upsertEvidencePostHocLocalization(record: Omit<EvidencePostHocLocalizationRecord, 'attemptCount' | 'lastAttemptAt' | 'nextAttemptAt' | 'resolvedAssuranceLevel' | 'lastError' | 'createdAt' | 'updatedAt'>, session?: ClientSession): Promise<void> {
   const now = new Date();
   await EvidencePostHocLocalizationMongoModel.updateOne(
     { photoContentSha256: record.photoContentSha256 },
     { $setOnInsert: { ...record, attemptCount: 0, lastAttemptAt: null, nextAttemptAt: now, resolvedAssuranceLevel: null, lastError: null, createdAt: now, updatedAt: now } },
-    { upsert: true }
+    { upsert: true, ...(session ? { session } : {}) }
   ).exec();
 }
 

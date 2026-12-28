@@ -132,6 +132,7 @@ export async function handleCreateDisbursementRequest(req: Request, res: Respons
     }
 
     const payload: CreateDisbursementPayload = {
+      budgetEvidenceCid: req.body.budgetEvidenceCid,
       projectId: req.body.projectId,
       amount: Number(req.body.amount),
       usagePurpose: req.body.usagePurpose,

@@ -3,6 +3,7 @@ import type { ConstraintBundle, PositioningSource } from '../constants/evidenceC
 import { AuditorFieldReportMongoModel } from '../models/auditorFieldReportModel';
 import { AuditorListingVerificationMongoModel } from '../models/auditorListingVerificationModel';
 import { DisbursementMongoModel } from '../models/disbursementModel';
+import { DisbursementFieldVerificationMongoModel } from '../models/disbursementFieldVerificationModel';
 import {
   claimNextEvidencePostHocLocalization,
   recoverStaleEvidencePostHocLocalizations,
@@ -16,9 +17,12 @@ import type { EvidencePhotoModule } from '../models/evidencePhotoRegistryModel';
 import { FieldSessionMongoModel } from '../models/fieldSessionModel';
 import { findGeofenceByProjectId } from '../models/projectGeofenceModel';
 import { ProjectChallengeMongoModel } from '../models/projectChallengeModel';
+import { ActiveProjectChallengeModel } from '../models/activeProjectChallengeModel';
+import { EmergencyDisbursementMongoModel } from '../models/emergencyDisbursementModel';
 import { buildReachabilityEllipse } from './reachabilityConstraint.service';
 import type { StoredEvidencePhoto } from './evidencePhotoCapture.service';
 import { recordAdminAuditLog } from './audit-log.service';
+import type { ClientSession } from 'mongoose';
 
 type LocalizableEvidencePhoto = {
   contentSha256: string;
@@ -33,24 +37,30 @@ type LocalizableEvidencePhoto = {
   isGeolocationTimestampDegraded?: boolean;
 };
 
-/** Đưa các ảnh L0/L1 vào hàng chờ sau khi bản ghi nghiệp vụ đã có refId ổn định. */
+/** Ghi hàng chờ ảnh L0/L1; dùng cùng session để hồ sơ và job không bị tách rời khi tiến trình dừng. */
 export async function enqueueEvidencePostHocLocalization(input: {
   photos: StoredEvidencePhoto[];
   module: EvidencePhotoModule;
   refId: string;
   projectId: string;
-}): Promise<void> {
-  await Promise.all(input.photos
+}, session?: ClientSession): Promise<void> {
+  const records = input.photos
     .filter(photo => photo.assuranceLevel === 'L0' || photo.assuranceLevel === 'L1')
-    .map(photo => upsertEvidencePostHocLocalization({
+    .map(photo => ({
       photoContentSha256: photo.contentSha256,
       module: input.module,
       refId: input.refId,
       projectId: input.projectId,
       fieldSessionId: photo.fieldSessionId || null,
       initialAssuranceLevel: photo.assuranceLevel,
-      status: photo.fieldSessionId ? 'PENDING' : 'NO_IMPROVEMENT'
-    })));
+      status: photo.fieldSessionId ? 'PENDING' as const : 'NO_IMPROVEMENT' as const
+    }));
+  if (session) {
+    // MongoDB không hỗ trợ các thao tác song song trên cùng transaction.
+    for (const record of records) await upsertEvidencePostHocLocalization(record, session);
+  } else {
+    await Promise.all(records.map(record => upsertEvidencePostHocLocalization(record)));
+  }
 }
 
 /** Chạy một batch hậu kiểm nhỏ; chỉ phiên đã đóng mới được giải lại với tiêu điểm GNSS phía sau. */
@@ -139,8 +149,17 @@ function isPostHocPromotion(initialAssuranceLevel: AssuranceLevel | null, resolv
 
 /** Đọc ảnh từ đúng aggregate để worker không phải tin metadata client hoặc registry ngoài transaction. */
 async function findLocalizableEvidencePhoto(job: EvidencePostHocLocalizationRecord): Promise<LocalizableEvidencePhoto | null> {
+  if (job.module === 'CERF_POST_AUDIT') {
+    const record = await EmergencyDisbursementMongoModel.findOne({ emergencyRequestId: job.refId }).lean().exec();
+    return record?.postAuditPhotos?.find((photo: LocalizableEvidencePhoto) => photo.contentSha256 === job.photoContentSha256) || null;
+  }
+  if (job.module === 'DISBURSEMENT_FIELD_VERIFICATION') {
+    const record = await DisbursementFieldVerificationMongoModel.findOne({ verificationId: job.refId }).lean().exec();
+    return record?.photos.find((photo: LocalizableEvidencePhoto) => photo.contentSha256 === job.photoContentSha256) || null;
+  }
   if (job.module === 'PROJECT_CHALLENGE') {
-    const record = await ProjectChallengeMongoModel.findOne({ challengeId: job.refId }).lean().exec();
+    const record = await ProjectChallengeMongoModel.findOne({ challengeId: job.refId }).lean().exec()
+      ?? await ActiveProjectChallengeModel.findOne({ challengeId: job.refId }).lean().exec();
     return record?.evidencePhotos.find((photo: LocalizableEvidencePhoto) => photo.contentSha256 === job.photoContentSha256) || null;
   }
   if (job.module === 'AUDITOR_FIELD_REPORT') {
@@ -177,7 +196,7 @@ async function recordPostHocResolutionAudit(job: EvidencePostHocLocalizationReco
 
 /** Cập nhật atomically một ảnh nhúng theo hash để không ghi đè các ảnh còn lại hoặc dữ liệu nghiệp vụ song song. */
 async function updateLocalizedEvidencePhoto(job: EvidencePostHocLocalizationRecord, constraintBundle: ConstraintBundle, assuranceLevel: AssuranceLevel | null, assuranceConflict: 'CONSTRAINT_CONFLICT' | null, uncertaintyRadiusMeters: number): Promise<boolean> {
-  const arrayPath = job.module === 'AUDITOR_FIELD_REPORT' || job.module === 'LISTING_VERIFICATION' ? 'photos' : 'evidencePhotos';
+  const arrayPath = job.module === 'CERF_POST_AUDIT' ? 'postAuditPhotos' : ['AUDITOR_FIELD_REPORT', 'LISTING_VERIFICATION', 'DISBURSEMENT_FIELD_VERIFICATION'].includes(job.module) ? 'photos' : 'evidencePhotos';
   const fieldPrefix = `${arrayPath}.$[photo]`;
   const update = { $set: {
     [`${fieldPrefix}.constraintBundle`]: constraintBundle,
@@ -186,8 +205,14 @@ async function updateLocalizedEvidencePhoto(job: EvidencePostHocLocalizationReco
     [`${fieldPrefix}.uncertaintyRadiusMeters`]: uncertaintyRadiusMeters
   } };
   const options = { arrayFilters: [{ 'photo.contentSha256': job.photoContentSha256 }] };
-  const result = job.module === 'PROJECT_CHALLENGE'
-    ? await ProjectChallengeMongoModel.updateOne({ challengeId: job.refId }, update, options).exec()
+  if (job.module === 'CERF_POST_AUDIT') return (await EmergencyDisbursementMongoModel.updateOne({ emergencyRequestId: job.refId }, update, options).exec()).matchedCount === 1;
+  if (job.module === 'PROJECT_CHALLENGE') {
+    const listing = await ProjectChallengeMongoModel.updateOne({ challengeId: job.refId }, update, options).exec();
+    if (listing.matchedCount === 1) return true;
+    return (await ActiveProjectChallengeModel.updateOne({ challengeId: job.refId }, update, options).exec()).matchedCount === 1;
+  }
+  const result = job.module === 'DISBURSEMENT_FIELD_VERIFICATION'
+    ? await DisbursementFieldVerificationMongoModel.updateOne({ verificationId: job.refId }, update, options).exec()
     : job.module === 'AUDITOR_FIELD_REPORT'
       ? await AuditorFieldReportMongoModel.updateOne({ reportId: job.refId }, update, options).exec()
       : job.module === 'LISTING_VERIFICATION'

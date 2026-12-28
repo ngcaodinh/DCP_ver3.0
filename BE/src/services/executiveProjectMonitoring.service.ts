@@ -9,6 +9,7 @@ import {
   type AuditorFieldReportRecord
 } from '../models/auditorFieldReportModel';
 import { countPendingDisbursementsByProjectIds, findDisbursementsByProjectIds, type DisbursementRecord } from '../models/disbursementModel';
+import { findDisbursementFieldVerificationsByIds } from '../models/disbursementFieldVerificationModel';
 import { findGeofencesByProjectIds, type GpsCoordinate, type ProjectGeofenceRecord } from '../models/projectGeofenceModel';
 import { findLatestSubmissionsByOrganizationIds, type OrganizationKycSubmission } from '../models/organizationKycModel';
 import {
@@ -42,6 +43,7 @@ export type ExecutiveEvidenceSource =
   | 'PROJECT_CHALLENGE'
   | 'AUDITOR_LISTING_VERIFICATION'
   | 'AUDITOR_FIELD_REPORT'
+  | 'DISBURSEMENT_FIELD_VERIFICATION'
   | 'DISBURSEMENT_EVIDENCE';
 
 export type ExecutiveEvidencePhoto = {
@@ -309,6 +311,9 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
     findDonationSummariesByProjectIds(activeProjectIds),
     findLatestSubmissionsByOrganizationIds(activeProjects.map(project => project.organizationId))
   ]);
+  const batchVerifications = await findDisbursementFieldVerificationsByIds(disbursements
+    .map(record => record.fieldVerificationId).filter((id): id is string => Boolean(id)));
+  const batchVerificationById = new Map(batchVerifications.map(verification => [verification.verificationId, verification]));
   const auditorUsers = await findUsersByIds([
     ...fieldReports.map(report => report.auditorUserId),
     ...listingVerifications.map(verification => verification.auditorUserId)
@@ -371,7 +376,7 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
       usagePurpose: disbursement.usagePurpose,
       status: disbursement.status,
       createdAt: disbursement.createdAt,
-      evidencePhotos: (disbursement.evidencePhotos || []).map(photo => buildExecutiveEvidencePhoto({
+      evidencePhotos: [...(disbursement.evidencePhotos || []).map(photo => buildExecutiveEvidencePhoto({
         cid: photo.cid,
         source: 'DISBURSEMENT_EVIDENCE',
         gps: toGpsCoordinate(photo),
@@ -384,7 +389,21 @@ export async function getExecutiveActiveProjectDetails(projectIds: string[]): Pr
         fieldSessionId: photo.fieldSessionId,
         constraintBundle: photo.constraintBundle,
         clockSkewSeconds: photo.clockSkewSeconds
-      }))
+      })), ...(() => {
+        const verification = batchVerificationById.get(disbursement.fieldVerificationId || '');
+        if (!disbursement.fieldVerificationId) return [];
+        if (!verification) throw new ApplicationError('Thiếu biên bản kiểm tra đã liên kết với hồ sơ giải ngân.', 409, 'FIELD_VERIFICATION_REQUIRED');
+        if (verification.projectId !== project.projectId || verification.batchIndex !== disbursement.batchIndex
+          || verification.consumedByDisbursementRequestId !== disbursement.requestId) {
+          throw new ApplicationError('Biên bản kiểm tra không khớp hồ sơ giải ngân.', 409, 'FIELD_VERIFICATION_REQUIRED');
+        }
+        return verification.photos.map(photo => buildExecutiveEvidencePhoto({
+          cid: photo.cid, source: 'DISBURSEMENT_FIELD_VERIFICATION', gps: toGpsCoordinate(photo),
+          accuracyMeters: photo.accuracyMeters, geofence, isLowAccuracyOverride: photo.isLowAccuracyOverride,
+          lowAccuracyReason: photo.lowAccuracyReason, capturedAt: photo.capturedAt, positioningSource: photo.positioningSource,
+          fieldSessionId: photo.fieldSessionId, constraintBundle: photo.constraintBundle, clockSkewSeconds: photo.clockSkewSeconds
+        }));
+      })()]
     } satisfies ExecutiveDisbursementEvidence));
     const evidencePhotos = [
       ...listingVerificationEvidence.flatMap(verification => verification.evidencePhotos),

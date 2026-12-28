@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import {
   createDepositTransaction,
+  claimDepositMintRecovery,
+  DEPOSIT_MINT_RECOVERY_INTERVAL_MS,
   DepositTransaction,
   findDepositTransactionByOrderCode,
   updateDepositTransaction
@@ -12,6 +14,8 @@ import {
 } from './payosService';
 import { mintTokenForDeposit } from './blockchainMintService';
 import { getLogger } from '../config/logger';
+import { retainTreasuryPaymentEvidence } from './treasuryPaymentEvidence.service';
+import { findConfirmedDepositMint, getDepositMintScope, type DepositMintScope } from './depositMintReceipt.service';
 
 type CreateDepositInput = {
   userId: string;
@@ -49,6 +53,7 @@ type WebhookChecksumCandidate = {
 type WebhookChecksumVerifyResult = {
   isValid: boolean;
   verifyMode: 'payload_data' | 'payload_top_level' | 'payload_data_string' | 'none';
+  verifiedData?: Record<string, unknown>;
 };
 
 const logger = getLogger();
@@ -197,21 +202,12 @@ function normalizeWebhookData(data: unknown): Record<string, unknown> {
 }
 
 /**
- * Hàm xác định kết quả thanh toán từ payload webhook PayOS.
- * Mục đích: tương thích nhiều định dạng webhook khác nhau và giảm rủi ro parse sai trạng thái.
+ * Xác định kết quả chỉ từ dữ liệu đã xác minh; envelope ngoài HMAC không có quyền đổi kết quả.
  */
-function detectPaymentSuccess(payload: PayosWebhookPayload, webhookData: Record<string, unknown>): boolean {
-  const payloadCode = String(payload.code ?? '').trim();
+function detectPaymentSuccess(webhookData: Record<string, unknown>): boolean {
   const dataCode = String(webhookData.code ?? '').trim();
-  const normalizedStatus = String(payload.status ?? webhookData.status ?? '').trim().toUpperCase();
-
-  if (typeof payload.success === 'boolean') {
-    return payload.success;
-  }
-
-  if (payloadCode === '00' || dataCode === '00') {
-    return true;
-  }
+  const normalizedStatus = String(webhookData.status ?? '').trim().toUpperCase();
+  if (dataCode) return dataCode === '00';
 
   if (normalizedStatus === 'PAID' || normalizedStatus === 'SUCCESS' || normalizedStatus === 'COMPLETED') {
     return true;
@@ -279,19 +275,20 @@ function isPendingPaymentExpired(transaction: DepositTransaction, currentTime: D
 
 /**
  * Hàm mint token với cơ chế retry giới hạn.
- * Mục đích: đáp ứng alternative flow UC2.1 (8a) khi giao dịch mint bị revert tạm thời.
+ * Giữ nguyên deployment đã claim trong mọi lần retry, không chuyển mạng/token khi cấu hình đổi.
  */
 async function mintTokenWithRetry(
   walletAddress: string,
   tokenAmount: number,
   orderCode: string,
-  correlationId: string
+  correlationId: string,
+  scope: DepositMintScope
 ): Promise<{ transactionHash: string }> {
   const maximumMintRetryCount = 3;
 
   for (let currentAttempt = 1; currentAttempt <= maximumMintRetryCount; currentAttempt += 1) {
     try {
-      const mintResult = await mintTokenForDeposit(walletAddress, tokenAmount, orderCode);
+      const mintResult = await mintTokenForDeposit(walletAddress, tokenAmount, orderCode, scope);
       return mintResult;
     } catch (error) {
       logger.error(`Mint token thất bại ở lần thử ${currentAttempt}/${maximumMintRetryCount}.`, {
@@ -310,23 +307,27 @@ async function mintTokenWithRetry(
 
 /**
  * Hàm xác nhận giao dịch đã thanh toán và mint token vào ví người dùng.
- * Mục đích: dùng chung cho webhook đã xác thực và kết quả đối soát trực tiếp từ PayOS.
+ * Chỉ request thắng CAS tại Mongo mới mint; lỗi lưu receipt không được coi là lỗi mint.
  */
 async function finalizeVerifiedDepositPayment(
   depositTransaction: DepositTransaction,
   payosTransactionId: string | null
 ): Promise<DepositTransaction> {
   const paymentConfirmedAt = new Date();
+  const scope = getDepositMintScope();
   const paymentConfirmedTransaction: DepositTransaction = {
     ...depositTransaction,
     status: 'PAYMENT_CONFIRMED',
     updatedAt: paymentConfirmedAt,
     paymentConfirmedAt,
+    mintChainId: scope.chainId,
+    mintTokenAddress: scope.tokenAddress,
     webhookProcessedAt: paymentConfirmedAt,
     payosTransactionId: payosTransactionId || depositTransaction.payosTransactionId
   };
 
-  await updateDepositTransaction(paymentConfirmedTransaction);
+  const claimed = await updateDepositTransaction(paymentConfirmedTransaction, depositTransaction);
+  if (!claimed) return readCurrentDepositTransaction(depositTransaction.orderCode);
   logger.info('Thanh toán deposit đã được xác nhận, bắt đầu mint token.', {
     correlationId: paymentConfirmedTransaction.correlationId,
     orderCode: paymentConfirmedTransaction.orderCode,
@@ -334,43 +335,24 @@ async function finalizeVerifiedDepositPayment(
     finalStatus: paymentConfirmedTransaction.status
   });
 
+  let mintResult: { transactionHash: string };
   try {
-    const mintResult = await mintTokenWithRetry(
-      paymentConfirmedTransaction.walletAddress,
-      paymentConfirmedTransaction.tokenAmount,
-      paymentConfirmedTransaction.orderCode,
-      paymentConfirmedTransaction.correlationId
+    mintResult = await mintTokenWithRetry(
+      claimed.walletAddress,
+      claimed.tokenAmount,
+      claimed.orderCode,
+      claimed.correlationId,
+      scope
     );
-
-    const mintCompletedAt = new Date();
-    const mintCompletedTransaction: DepositTransaction = {
-      ...paymentConfirmedTransaction,
-      status: 'MINT_COMPLETED',
-      onChainTransactionHash: mintResult.transactionHash,
-      mintCompletedAt,
-      updatedAt: mintCompletedAt,
-      failureReason: null
-    };
-
-    await updateDepositTransaction(mintCompletedTransaction);
-    logger.info('Mint token deposit thành công.', {
-      correlationId: mintCompletedTransaction.correlationId,
-      orderCode: mintCompletedTransaction.orderCode,
-      walletAddress: mintCompletedTransaction.walletAddress,
-      onChainTransactionHash: mintCompletedTransaction.onChainTransactionHash || undefined,
-      finalStatus: mintCompletedTransaction.status
-    });
-
-    return mintCompletedTransaction;
   } catch (error) {
     const failedAfterMintTransaction: DepositTransaction = {
-      ...paymentConfirmedTransaction,
+      ...claimed,
       status: 'FAILED',
       updatedAt: new Date(),
       failureReason: `Mint token thất bại: ${(error as Error).message}`
     };
 
-    await updateDepositTransaction(failedAfterMintTransaction);
+    const failed = await updateDepositTransaction(failedAfterMintTransaction, claimed);
     logger.error('Mint token deposit thất bại.', {
       correlationId: paymentConfirmedTransaction.correlationId,
       orderCode: failedAfterMintTransaction.orderCode,
@@ -379,13 +361,26 @@ async function finalizeVerifiedDepositPayment(
       errorMessage: (error as Error).message
     });
 
-    return failedAfterMintTransaction;
+    return failed ?? readCurrentDepositTransaction(depositTransaction.orderCode);
   }
+
+  const mintCompletedAt = new Date();
+  // Lưu receipt nằm ngoài catch mint: lỗi Mongo giữ trạng thái đang xác nhận để đối soát lại.
+  const completed = await updateDepositTransaction({ ...claimed, status: 'MINT_COMPLETED',
+    onChainTransactionHash: mintResult.transactionHash, mintCompletedAt, updatedAt: mintCompletedAt, failureReason: null }, claimed);
+  return completed ?? readCurrentDepositTransaction(depositTransaction.orderCode);
+}
+
+/** Đọc kết quả request thắng CAS; thiếu bản gốc phải báo lỗi thay vì trả trạng thái chưa được lưu. */
+async function readCurrentDepositTransaction(orderCode: string): Promise<DepositTransaction> {
+  const current = await findDepositTransactionByOrderCode(orderCode);
+  if (!current) throw new Error('Không tìm thấy giao dịch deposit theo orderCode.');
+  return current;
 }
 
 /**
  * Hàm tuần tự hóa việc mint theo orderCode trong một tiến trình backend.
- * Mục đích: webhook và thao tác kiểm tra thủ công không thể mint lặp cùng một giao dịch.
+ * Gộp promise trong process; CAS tại Mongo là điều kiện chống mint lặp giữa nhiều backend.
  */
 async function settleVerifiedDepositPayment(
   depositTransaction: DepositTransaction,
@@ -413,7 +408,8 @@ async function settleVerifiedDepositPayment(
  */
 function buildWebhookChecksumCandidates(payload: PayosWebhookPayload): WebhookChecksumCandidate[] {
   const webhookData = normalizeWebhookData(payload.data);
-  const topLevelData = payload as unknown as Record<string, unknown>;
+  const topLevelData = { ...payload } as Record<string, unknown>;
+  delete topLevelData.signature; delete topLevelData.checksum; delete topLevelData.checksumSource;
   const checksumValue = String(payload.signature || payload.checksum || '').trim();
 
   if (!checksumValue) {
@@ -428,6 +424,7 @@ function buildWebhookChecksumCandidates(payload: PayosWebhookPayload): WebhookCh
       checksumValue,
       verifyMode: 'payload_data'
     });
+    return checksumCandidates;
   }
 
   checksumCandidates.push({
@@ -447,7 +444,7 @@ function verifyWebhookChecksumCandidates(checksumCandidates: WebhookChecksumCand
   for (const checksumCandidate of checksumCandidates) {
     const isValid = verifyPayosWebhookChecksum(checksumCandidate.checksumData, checksumCandidate.checksumValue);
     if (isValid) {
-      return { isValid: true, verifyMode: checksumCandidate.verifyMode };
+      return { isValid: true, verifyMode: checksumCandidate.verifyMode, verifiedData: checksumCandidate.checksumData };
     }
   }
 
@@ -456,26 +453,22 @@ function verifyWebhookChecksumCandidates(checksumCandidates: WebhookChecksumCand
 
 /**
  * Hàm xử lý webhook PayOS cho nghiệp vụ deposit.
- * Mục đích: verify checksum, cập nhật trạng thái thanh toán và mint token on-chain.
+ * Mục đích: kiểm HMAC cùng tuple đã ký trước cập nhật trạng thái hoặc mint token on-chain.
  */
 export async function processDepositWebhook(payload: PayosWebhookPayload): Promise<DepositTransaction> {
-  const webhookData = normalizeWebhookData(payload.data);
   const checksumCandidates = buildWebhookChecksumCandidates(payload);
-  const orderCode = normalizeOrderCode(webhookData.orderCode || payload.orderCode);
-
-  if (!orderCode) {
-    throw new Error('Webhook thiếu orderCode hợp lệ.');
-  }
 
   const checksumVerifyResult = verifyWebhookChecksumCandidates(checksumCandidates);
   if (checksumCandidates.length === 0 || !checksumVerifyResult.isValid) {
     logger.warn('Webhook deposit checksum không hợp lệ.', {
-      orderCode,
       checksumSource: payload.checksumSource || 'missing',
       verifyMode: checksumVerifyResult.verifyMode
     });
     throw new Error('Webhook checksum không hợp lệ.');
   }
+  const webhookData = checksumVerifyResult.verifiedData!;
+  const orderCode = normalizeOrderCode(webhookData.orderCode);
+  if (!orderCode || !/^[1-9]\d*$/.test(orderCode) || !Number.isSafeInteger(Number(orderCode))) throw new Error('Webhook thiếu orderCode hợp lệ đã ký.');
 
   logger.info('Webhook deposit checksum hợp lệ.', {
     orderCode,
@@ -488,7 +481,16 @@ export async function processDepositWebhook(payload: PayosWebhookPayload): Promi
     throw new Error('Không tìm thấy giao dịch deposit theo orderCode.');
   }
 
-  const isPaymentSuccess = detectPaymentSuccess(payload, webhookData);
+  const isPaymentSuccess = detectPaymentSuccess(webhookData);
+  const treasuryAccount = process.env.PAYOS_TREASURY_ACCOUNT_NUMBER?.trim();
+  if (isPaymentSuccess && (typeof webhookData.amount !== 'number' || !Number.isSafeInteger(webhookData.amount)
+    || webhookData.amount !== depositTransaction.amountVnd || depositTransaction.tokenAmount !== depositTransaction.amountVnd
+    || webhookData.amount <= 0 || webhookData.currency !== 'VND'
+    || !String(webhookData.reference || '').trim() || (treasuryAccount && webhookData.accountNumber !== treasuryAccount))) {
+    throw new Error('Chứng từ PayOS không khớp số tiền, loại tiền hoặc tài khoản nạp.');
+  }
+  if (isPaymentSuccess) await retainTreasuryPaymentEvidence({ flow: 'ACCOUNT_DEPOSIT', sourceId: depositTransaction.id, orderCode,
+    amountVnd: depositTransaction.amountVnd, data: webhookData, signature: String(payload.signature || payload.checksum || '').trim() });
   const now = new Date();
 
   if (depositTransaction.status === 'MINT_COMPLETED') {
@@ -544,14 +546,15 @@ export async function processDepositWebhook(payload: PayosWebhookPayload): Promi
       failureReason: 'Thanh toán thành công sau thời hạn 15 phút. Giao dịch được giữ để đối soát/hoàn tiền thủ công.'
     };
 
-    await updateDepositTransaction(latePaidFailedTransaction);
+    const updated = await updateDepositTransaction(latePaidFailedTransaction, depositTransaction);
+    if (!updated) return readCurrentDepositTransaction(orderCode);
     logger.error(`Phát hiện thanh toán đến sau thời hạn 15 phút (orderCode=${latePaidFailedTransaction.orderCode}), không thực hiện mint token.`, {
       correlationId: latePaidFailedTransaction.correlationId,
       orderCode: latePaidFailedTransaction.orderCode,
       finalStatus: latePaidFailedTransaction.status
     });
 
-    return latePaidFailedTransaction;
+    return updated;
   }
 
   if (!isPaymentSuccess) {
@@ -560,16 +563,17 @@ export async function processDepositWebhook(payload: PayosWebhookPayload): Promi
       status: 'FAILED',
       updatedAt: now,
       webhookProcessedAt: now,
-      failureReason: typeof payload.desc === 'string' ? payload.desc : 'Thanh toán thất bại từ PayOS.'
+      failureReason: typeof webhookData.desc === 'string' ? webhookData.desc : 'Thanh toán thất bại từ PayOS.'
     };
 
-    await updateDepositTransaction(failedTransaction);
+    const updated = await updateDepositTransaction(failedTransaction, depositTransaction);
+    if (!updated) return readCurrentDepositTransaction(orderCode);
     logger.warn('Thanh toán deposit thất bại từ webhook.', {
       correlationId: depositTransaction.correlationId,
       orderCode: failedTransaction.orderCode,
       finalStatus: failedTransaction.status
     });
-    return failedTransaction;
+    return updated;
   }
 
   return settleVerifiedDepositPayment(depositTransaction, extractPayosTransactionId(webhookData));
@@ -577,13 +581,19 @@ export async function processDepositWebhook(payload: PayosWebhookPayload): Promi
 
 /**
  * Hàm đối soát giao dịch deposit đang chờ với PayOS.
- * Mục đích: khôi phục luồng mint cho giao dịch đã PAID khi webhook bị trễ hoặc không tới được backend.
+ * Khôi phục giao dịch PAID khi webhook trễ, giữ tỷ lệ một DCT trên một VNĐ và claim Mongo trước mint.
  */
 export async function reconcilePendingDepositPayment(transaction: DepositTransaction): Promise<DepositTransaction> {
+  if (transaction.status === 'PAYMENT_CONFIRMED' || (transaction.status === 'FAILED' && transaction.paymentConfirmedAt)) {
+    return recoverDepositMintReceipt(transaction);
+  }
   const isTimedOutPayment = transaction.status === 'FAILED'
     && Boolean(transaction.failureReason?.includes('Quá thời gian thanh toán 15 phút.'));
   if (transaction.status !== 'PENDING_PAYMENT' && !isTimedOutPayment) {
     return transaction;
+  }
+  if (!Number.isSafeInteger(transaction.amountVnd) || transaction.amountVnd <= 0 || transaction.tokenAmount !== transaction.amountVnd) {
+    throw new Error('Số token không khớp số tiền nạp hợp lệ.');
   }
 
   const payosPaymentLink = await getPayosPaymentLinkStatus(transaction.orderCode);
@@ -605,9 +615,30 @@ export async function reconcilePendingDepositPayment(transaction: DepositTransac
   return settleVerifiedDepositPayment(transaction, payosPaymentLink.paymentLinkId);
 }
 
+/** Khôi phục receipt từ chain sau khi kiểm chủ sở hữu ở controller; không mint hoặc sửa chứng từ tiền vào. */
+export async function recoverDepositMintReceipt(transaction: DepositTransaction): Promise<DepositTransaction> {
+  const confirmedAt = transaction.paymentConfirmedAt?.getTime();
+  if (!['PAYMENT_CONFIRMED', 'FAILED'].includes(transaction.status) || !confirmedAt || !Number.isFinite(confirmedAt)
+    || Date.now() - confirmedAt < DEPOSIT_MINT_RECOVERY_INTERVAL_MS
+    || !transaction.mintChainId || !transaction.mintTokenAddress || transaction.tokenAmount !== transaction.amountVnd) return transaction;
+  const claimed = await claimDepositMintRecovery(transaction);
+  if (!claimed) return readCurrentDepositTransaction(transaction.orderCode);
+  try {
+    const receipt = await findConfirmedDepositMint({ chainId: claimed.mintChainId!, tokenAddress: claimed.mintTokenAddress!,
+      walletAddress: claimed.walletAddress, amountVnd: claimed.amountVnd, orderCode: claimed.orderCode });
+    if (!receipt) return readCurrentDepositTransaction(transaction.orderCode);
+    const completed = await updateDepositTransaction({ ...claimed, status: 'MINT_COMPLETED',
+      onChainTransactionHash: receipt.transactionHash, mintCompletedAt: receipt.confirmedAt, failureReason: null, updatedAt: new Date() }, claimed);
+    return completed ?? readCurrentDepositTransaction(transaction.orderCode);
+  } catch {
+    logger.warn('Chưa xác minh được receipt mint để khôi phục trạng thái.');
+    return readCurrentDepositTransaction(transaction.orderCode);
+  }
+}
+
 /**
  * Hàm tra cứu trạng thái giao dịch deposit theo orderCode.
- * Mục đích: cho frontend polling kết quả thanh toán và mint token.
+ * Cho frontend polling; đánh dấu timeout bằng CAS để không ghi đè request thanh toán đã thắng.
  */
 export async function getDepositTransactionStatus(orderCode: string): Promise<DepositTransaction | null> {
   if (!orderCode || orderCode.trim().length === 0) {
@@ -634,10 +665,11 @@ export async function getDepositTransactionStatus(orderCode: string): Promise<De
     failureReason: 'Quá thời gian thanh toán 15 phút.'
   };
 
-  await updateDepositTransaction(timeoutFailedTransaction);
+  const updated = await updateDepositTransaction(timeoutFailedTransaction, depositTransaction);
+  if (!updated) return readCurrentDepositTransaction(normalizedOrderCode);
   logger.warn(`Giao dịch deposit bị hủy do quá thời gian chờ thanh toán (orderCode=${timeoutFailedTransaction.orderCode}).`, {
     correlationId: timeoutFailedTransaction.correlationId
   });
 
-  return timeoutFailedTransaction;
+  return updated;
 }

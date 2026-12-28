@@ -12,7 +12,7 @@ export type { NotificationDeliveryStatusMap };
 import { UserNotificationPreferenceModel } from '../models/notificationPreferenceModel';
 import type { NotificationPreferencesMap } from '../models/notificationPreferenceModel';
 import { getLogger } from '../config/logger';
-import { enqueueNotification, NOTIFICATION_ALLOWLIST } from '../queues/notificationQueue';
+import { enqueueNotification, NOTIFICATION_ALLOWLIST, NOTIFICATION_MAX_ATTEMPTS } from '../queues/notificationQueue';
 import { VISIBLE_NOTIFICATION_TYPES, NotificationValidationError } from './constants/notification.constants';
 import crypto from 'crypto';
 
@@ -66,6 +66,7 @@ function getDefaultChannelEnabled(notificationType: NotificationType, channel: N
   if (channel === 'IN_APP') return true;
   // Channel ngoài IN_APP chỉ bật cho event type critical theo allowlist policy.
   const criticalTypes: NotificationType[] = [
+    'CERF_SIGNATURE_REQUIRED',
     'LARGE_DONATION',
     'DISBURSEMENT_COMPLETED',
     'MANUAL_REVIEW_ESCALATION',
@@ -236,6 +237,9 @@ export async function createUserNotification(payload: CreateNotificationPayload)
   }
 
   // Enqueue qua Bull queue.
+  const cerfNotification = payload.notificationType === 'CERF_SIGNATURE_REQUIRED';
+  if (cerfNotification && (notification.channels.every(channel => ['SENT', 'SKIPPED'].includes(notification.deliveryStatus[channel]))
+    || notification.attempts >= NOTIFICATION_MAX_ATTEMPTS)) return notification;
   const enqueueResult = await enqueueNotification(
     {
       notificationId,
@@ -247,7 +251,7 @@ export async function createUserNotification(payload: CreateNotificationPayload)
       priority,
       metadata,
       deduplicationKey: payload.deduplicationKey,
-      attemptNumber: 1,
+      attemptNumber: cerfNotification ? notification.attempts + 1 : 1,
       enqueuedBy: payload.enqueuedBy ?? 'system'
     }
   );
@@ -257,6 +261,7 @@ export async function createUserNotification(payload: CreateNotificationPayload)
       notificationId,
       userId: payload.userId
     });
+    if (cerfNotification) throw new Error('Thông báo CERF chưa được xếp hàng; cần thử lại.');
   }
 
   return notification;

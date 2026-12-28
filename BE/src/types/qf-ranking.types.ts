@@ -53,6 +53,8 @@ export type QfMyRanking = QfRankingEntry;
 export interface QfScores {
   /** Tổng điểm QF đã trust-adjust: (Σ √(dᵢ × trustᵢ))². */
   projectTrustAdjustedScore: number;
+  /** Điểm chỉ dùng để chia Matching Pool: (Σ √(dᵢ × trustᵢ))² − Σ(dᵢ × trustᵢ). */
+  projectMatchingScore: number;
   /** Điểm QF gốc không nhân trust: (Σ √dᵢ)². */
   originalQfScore: number;
   /** Tổng số donor unique được tính vào ranking (không kể bị skip). */
@@ -110,6 +112,12 @@ export interface QfRankingMetadata {
   cacheHit: boolean;
   /** Cách sắp xếp được áp dụng cho trang hiện tại. */
   sortBy: QfSortBy;
+  /** Trần cá nhân đang áp dụng cho công thức QF; null khi chính sách bị tắt. */
+  personalCapAmount: number | null;
+  /** Số ví bị giới hạn điểm bởi trần cá nhân trong cửa sổ tính QF. */
+  cappedDonorCount: number;
+  /** Phần tiền thực tế vượt trần nhưng vẫn thuộc về dự án và không sinh thêm điểm QF. */
+  totalCappedExcessAmount: number;
 }
 
 /**

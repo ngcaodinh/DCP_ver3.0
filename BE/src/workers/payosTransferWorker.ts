@@ -1,4 +1,5 @@
 import { Job } from 'bull';
+import { getDisbursementExecutorContext, readVerifiedExecutorRequest } from '../services/disbursementExecutorChain.service';
 import { randomUUID } from 'crypto';
 import { getLogger } from '../config/logger';
 import { runWithWorkerContext } from '../config/requestContext';
@@ -21,12 +22,14 @@ import {
 import { createPayosTransfer, getPayosTransferStatusByReferenceId } from '../services/payosService';
 import {
   emitDisbursementNotification,
-  processDisbursementTransferWebhook
+  processDisbursementTransferWebhook,
+  synchronizeDisbursementTransferStatusByReferenceId
 } from '../services/disbursementService';
 import { openManualReviewQueueForDisbursement } from '../services/manualReviewService';
 import { getPayosBankCode } from '../config/payosBankCodes';
 import { sanitizeProviderError } from '../utils/sanitizeProviderError';
 import { maskAccountHolderName, maskBankAccount } from '../utils/bankAccountMasking';
+import { withOperatingFeeReservationClaim } from '../services/operatingFeeReservation.service';
 
 export { maskAccountHolderName, maskBankAccount } from '../utils/bankAccountMasking';
 
@@ -196,6 +199,11 @@ async function scheduleNextTransferRetry(
   rotateIdempotencyKey = false
 ): Promise<void> {
   const currentDisbursement = await findDisbursementByRequestId(requestId);
+  // FAILED/timeout không chứng minh khoản Executor không thể thành công muộn; giữ key để GET đối soát.
+  if (currentDisbursement?.executorAddress) {
+    await moveToManualReview(requestId, 'Khoản Executor đã claim; chỉ đối soát giao dịch gốc, không gửi lệnh chi mới.', undefined, idempotencyKey);
+    return;
+  }
   if (
     !currentDisbursement
     || currentDisbursement.payosTransferStatus !== 'PROCESSING'
@@ -390,7 +398,14 @@ async function processTransferJobInternal(job: Job<DisbursementTransferJobData>)
     return;
   }
 
-  // Kiểm tra timeout deadline
+  // Claim cũ là nghĩa vụ bền vững: kể cả job số lớn hơn hoặc worker restart cũng chỉ được GET.
+  if (disbursement.executorAddress && (disbursement.payosTransferAttemptCount !== 0
+    || disbursement.payosTransferId || disbursement.payosTransferStatus)) {
+    await synchronizeDisbursementTransferStatusByReferenceId(requestId);
+    return;
+  }
+
+  // Kiểm tra deadline trước lần claim đầu tiên.
   const isTimedOut = await isDisbursementTimedOut(requestId);
   if (isTimedOut) {
     await moveToManualReview(requestId, 'Disbursement đã quá deadline timeout.', undefined, idempotencyKey);
@@ -426,22 +441,19 @@ async function processTransferJobInternal(job: Job<DisbursementTransferJobData>)
     durationMs: null
   };
 
-  let transferLog: DisbursementTransferLogRecord;
-  try {
-    transferLog = await createTransferLog(transferLogRecord);
-  } catch {
-    // Nếu không tạo được log, vẫn tiếp tục transfer
-    transferLog = transferLogRecord;
-  }
-
-  // Cập nhật disbursement với attempt count
-  const preparedDisbursement = await updateDisbursementByRequestIdWithCondition(
+  // Kiểm phí và claim cùng transaction; callback chỉ ghi Mongo, POST nằm sau commit.
+  const preparedDisbursement = await withOperatingFeeReservationClaim(requestId, disbursement.organizationId, session => updateDisbursementByRequestIdWithCondition(
     requestId,
     {
       status: { $in: ['APPROVED', 'EXECUTING'] },
+      organizationId: disbursement.organizationId,
+      amount: disbursement.amount,
+      'beneficiaryBankAccount.bankName': disbursement.beneficiaryBankAccount.bankName,
+      'beneficiaryBankAccount.bankAccountNumber': disbursement.beneficiaryBankAccount.bankAccountNumber,
       payosTransferStatus: { $nin: ['SUCCESS', 'MANUAL_REVIEW'] },
       // Atomic claim: cùng một attempt chỉ được một Bull job đi tới provider.
-      payosTransferAttemptCount: { $lt: attemptNumber },
+      payosTransferAttemptCount: disbursement.executorAddress ? 0 : { $lt: attemptNumber },
+      ...(disbursement.executorAddress ? { payosTransferId: null, payosTransferStatus: null } : {}),
       $or: [
         { transferIdempotencyKey: null },
         { transferIdempotencyKey: idempotencyKey }
@@ -452,8 +464,9 @@ async function processTransferJobInternal(job: Job<DisbursementTransferJobData>)
       payosTransferStatus: 'PROCESSING',
       // Lưu key trước API call để lỗi mạng vẫn có thể retry đúng chain mà không tạo key khác.
       transferIdempotencyKey: idempotencyKey
-    }
-  );
+    },
+    session
+  ));
   if (!preparedDisbursement) {
     logger.warn('Bỏ qua job vì disbursement đã đổi state trước khi gọi PayOS.', {
       requestId,
@@ -462,8 +475,22 @@ async function processTransferJobInternal(job: Job<DisbursementTransferJobData>)
     return;
   }
 
+  // Chỉ ghi attempt sau claim thành công, tránh log PROCESSING khi bị chặn do thiếu phí.
+  let transferLog: DisbursementTransferLogRecord;
+  try {
+    transferLog = await createTransferLog(transferLogRecord);
+  } catch {
+    // Claim bền vững đã lưu; lỗi log phụ không làm phát sinh claim hay key mới.
+    transferLog = transferLogRecord;
+  }
+
   try {
     // Gọi PayOS API
+    if (disbursement.executorAddress) {
+      const chainRequest = await readVerifiedExecutorRequest(disbursement);
+      const { contract } = await getDisbursementExecutorContext();
+      if (chainRequest.status !== 2 || await contract.paused() || await contract.isProjectFrozen(disbursement.onChainProjectId)) throw new Error('Executor chưa duyệt hoặc đang bị khóa; không được gửi PayOS.');
+    }
     const transferResult = await createPayosTransfer({
       requestId,
       amountVnd: disbursement.amount,

@@ -65,7 +65,7 @@ const ipAddress = '127.0.0.1';
 const userAgent = 'vitest';
 
 /** Tạo user quản trị tối thiểu cho các nhánh xác thực ví và refresh token. */
-function createGovernanceUser(role: 'admin' | 'executive_chair' | 'executive_member' | 'donor' | 'organization' | 'auditor', governanceWalletAddress: string) {
+function createGovernanceUser(role: 'admin' | 'executive_chair' | 'executive_member' | 'regulatory' | 'donor' | 'organization' | 'auditor', governanceWalletAddress: string) {
   return {
     id: `${role}-1`, email: `${role}@dcp.local`, fullName: role, role,
     walletAddress: governanceWalletAddress, governanceWalletAddress,
@@ -125,6 +125,18 @@ describe('authService admin wallet allowlist', () => {
 
     await expect(loginWithWallet(unauthorizedAdminWallet, 'nonce-1', '0xsig', ipAddress, userAgent)).rejects.toMatchObject({ statusCode: 403 });
     expect(mocks.createRefreshSession).not.toHaveBeenCalled();
+  });
+
+  it('Regulatory đăng nhập bằng đúng ví MetaMask đã liên kết, không cần ghế Ủy ban', async () => {
+    mocks.findWalletLoginNonce.mockResolvedValue(createWalletNonceRecord());
+    mocks.verifyMessage.mockReturnValue(unauthorizedAdminWallet);
+    mocks.findUserByGovernanceWalletAddress.mockResolvedValue(createGovernanceUser('regulatory', unauthorizedAdminWallet));
+    await expect(loginWithWallet(unauthorizedAdminWallet, 'nonce-1', '0xsig', ipAddress, userAgent)).resolves.toMatchObject({ user: { role: 'regulatory' } });
+  });
+
+  it('Regulatory không được phát phiên ví quản trị qua đăng nhập Google', async () => {
+    mocks.findUserByEmail.mockResolvedValue(createGovernanceUser('regulatory', unauthorizedAdminWallet));
+    await expect(loginWithGoogle('google-token', 'donor', ipAddress, userAgent)).rejects.toMatchObject({ statusCode: 403 });
   });
 
   it('không áp allowlist admin lên executive member đăng nhập bằng ví ghế hợp lệ', async () => {

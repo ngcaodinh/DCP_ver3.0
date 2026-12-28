@@ -178,7 +178,7 @@ async function resolveArbitration(record: ProjectArbitrationRecord, verdict: Arb
     const project = await findProjectById(record.projectId);
     // TIMEOUT/NO_CONSENSUS chỉ là chưa xét xử ở vòng đầu; vòng ký lại giữ nguyên trạng thái trước đó, còn UPHOLD mới vẫn có hiệu lực.
     if ((project?.status === 'DISPUTED' || project?.status === 'REJECTED')
-      && !['PENDING', 'SYNCED', 'FAILED'].includes(project.closureState || 'NOT_REQUIRED')) {
+      && !['PENDING', 'AWAITING_COMMITTEE', 'SYNCED', 'FAILED'].includes(project.closureState || 'NOT_REQUIRED')) {
       await activateApprovedProject(record.projectId, project.status);
     }
   }

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// Cổng thứ tự có test transaction riêng; nhóm này cô lập ngưỡng phiếu và chữ ký.
+vi.mock('../../services/disbursementQueueGate.service', () => ({ openDisbursementPriorityVote: vi.fn().mockResolvedValue(undefined) }));
 
 const mocks = vi.hoisted(() => ({
   findDisbursementCommitteeVoteByRequestId: vi.fn(),
@@ -38,11 +40,21 @@ vi.mock('../../services/committeeGovernanceEip712.service', () => ({
 }));
 
 import {
+  ensureExecutiveCommitteeRosterReady,
   evaluateDisbursementVerdict,
   expireOverdueDisbursementCommitteeCases,
   recoverDeadLetterDisbursementCommitteeExecution,
   voteOnDisbursement
 } from '../../services/disbursementCommitteeVoting.service';
+import { findActiveExecutiveCommittee } from '../../models/authModel';
+
+describe('Executor human governance roster', () => {
+  it('không dùng Smart Account làm ví thay thế khi chưa liên kết MetaMask quản trị', async () => {
+    const users = Array.from({ length: 5 }, (_, index) => ({ id: `user-${index}`, role: index === 0 ? 'executive_chair' : 'executive_member', walletAddress: `0x${String(index + 1).padStart(40, '0')}` }));
+    vi.mocked(findActiveExecutiveCommittee).mockResolvedValue(users as Awaited<ReturnType<typeof findActiveExecutiveCommittee>>);
+    await expect(ensureExecutiveCommitteeRosterReady()).rejects.toMatchObject({ errorCode: 'COMMITTEE_ROSTER_INVALID' });
+  });
+});
 
 type Vote = { voterUserId?: string; voterRole: 'executive_chair' | 'executive_member'; decision: 'APPROVE' | 'REJECT'; reason?: string; votedAt?: Date; signature?: string | null; signedPayloadHash?: string | null };
 type PendingCase = {

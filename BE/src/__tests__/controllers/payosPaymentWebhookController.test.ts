@@ -5,6 +5,10 @@ const mocks = vi.hoisted(() => ({
   findAccountDeposit: vi.fn(),
   findGuestDeposit: vi.fn(),
   findGuestDonation: vi.fn(),
+  findDaoFunding: vi.fn(),
+  findOperatingFunding: vi.fn(),
+  handleOperatingFunding: vi.fn(),
+  handleDaoFunding: vi.fn(),
   handleAccountDeposit: vi.fn(),
   handleGuestDeposit: vi.fn(),
   handleGuestDonation: vi.fn()
@@ -14,6 +18,10 @@ vi.mock('../../config/logger', () => ({
   getLogger: vi.fn(() => ({ error: vi.fn(), info: vi.fn(), warn: vi.fn() }))
 }));
 vi.mock('../../models/depositModel', () => ({ findDepositTransactionByOrderCode: mocks.findAccountDeposit }));
+vi.mock('../../models/daoFundingModel', () => ({ findDaoFundingByOrderCode: mocks.findDaoFunding }));
+vi.mock('../../models/operatingFundingModel', () => ({ findOperatingFundingByOrderCode: mocks.findOperatingFunding }));
+vi.mock('../../controllers/operatingFundingController', () => ({ handleOperatingFundingWebhook: mocks.handleOperatingFunding }));
+vi.mock('../../controllers/daoFundingController', () => ({ handleDaoFundingWebhook: mocks.handleDaoFunding }));
 vi.mock('../../repositories/guestDepositRepository', () => ({ findGuestDepositByOrderCodeRepo: mocks.findGuestDeposit }));
 vi.mock('../../repositories/guestPayosDonationRepository', () => ({ findGuestPayosDonationByOrderCode: mocks.findGuestDonation }));
 vi.mock('../../controllers/depositController', () => ({ handleDepositWebhook: mocks.handleAccountDeposit }));
@@ -45,6 +53,8 @@ describe('handlePayosPaymentWebhook', () => {
     mocks.findAccountDeposit.mockResolvedValue(null);
     mocks.findGuestDeposit.mockResolvedValue(null);
     mocks.findGuestDonation.mockResolvedValue(null);
+    mocks.findDaoFunding.mockResolvedValue(null);
+    mocks.findOperatingFunding.mockResolvedValue(null);
   });
 
   it('trả health check khi PayOS kiểm tra URL mà không có orderCode', async () => {
@@ -56,6 +66,42 @@ describe('handlePayosPaymentWebhook', () => {
     expect(response.status).toHaveBeenCalledWith(200);
     expect(response.json).toHaveBeenLastCalledWith({ message: 'PayOS payment webhook URL hoạt động.' });
   });
+
+  it('nạp DAO chỉ chuyển handler dự trữ và từ chối orderCode đồng thời thuộc dự án', async () => {
+    mocks.findDaoFunding.mockResolvedValue({ fundingId: 'dao' });
+    const request = createWebhookRequest({ data: { orderCode: 123 } });
+    await handlePayosPaymentWebhook(request, createMockResponse());
+    expect(mocks.handleDaoFunding).toHaveBeenCalledOnce();
+    expect(mocks.handleGuestDonation).not.toHaveBeenCalled();
+    mocks.findGuestDonation.mockResolvedValue({ orderCode: '123' });
+    await handlePayosPaymentWebhook(request, createMockResponse());
+    expect(mocks.handleDaoFunding).toHaveBeenCalledOnce();
+    expect(mocks.handleGuestDonation).not.toHaveBeenCalled();
+  });
+
+  it('nạp kinh phí chỉ chuyển handler kiểm chứng riêng và giữ nguyên payload HMAC', async () => {
+    mocks.findOperatingFunding.mockResolvedValue({ fundingId: 'operating' });
+    const request = createWebhookRequest({ data: { orderCode: 7000000000000123 }, signature: 'signed' });
+    const response = createMockResponse();
+    await handlePayosPaymentWebhook(request, response);
+    expect(mocks.findOperatingFunding).toHaveBeenCalledWith('7000000000000123');
+    expect(mocks.handleOperatingFunding).toHaveBeenCalledWith(request, response);
+    expect(mocks.handleDaoFunding).not.toHaveBeenCalled();
+    expect(mocks.handleAccountDeposit).not.toHaveBeenCalled();
+    expect(mocks.handleGuestDeposit).not.toHaveBeenCalled();
+    expect(mocks.handleGuestDonation).not.toHaveBeenCalled();
+  });
+
+  it.each(['findAccountDeposit', 'findGuestDeposit', 'findGuestDonation', 'findDaoFunding'] as const)(
+    'kinh phí trùng chủ orderCode với %s không được xử lý ở bất kỳ luồng nào', async (lookup) => {
+      mocks.findOperatingFunding.mockResolvedValue({ fundingId: 'operating' });
+      mocks[lookup].mockResolvedValue({ orderCode: '123' });
+      await handlePayosPaymentWebhook(createWebhookRequest({ data: { orderCode: 123 } }), createMockResponse());
+      for (const handler of [mocks.handleOperatingFunding, mocks.handleDaoFunding, mocks.handleAccountDeposit, mocks.handleGuestDeposit, mocks.handleGuestDonation]) {
+        expect(handler).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it('chuyển tiếp payment của tài khoản đăng nhập hoặc kích hoạt Kiểm toán viên về deposit handler', async () => {
     mocks.findAccountDeposit.mockResolvedValue({ orderCode: '1001' });

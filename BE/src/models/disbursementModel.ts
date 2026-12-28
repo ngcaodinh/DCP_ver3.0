@@ -2,6 +2,7 @@ import mongoose, { Schema, type ClientSession } from 'mongoose';
 import type { ConstraintBundle, EvidenceSensorWindowFix, PositioningSource } from '../constants/evidenceCapturePolicy';
 import type { AssuranceConflict, AssuranceLevel } from '../constants/evidenceAssurancePolicy';
 import { evidenceConstraintSchema, evidenceSensorWindowFixSchema } from './evidenceCaptureMetadataSchema';
+import { mutateDisbursementPriorityQueue } from './disbursementPriorityQueueModel';
 
 /**
  * Trạng thái yêu cầu giải ngân.
@@ -65,6 +66,20 @@ export type DisbursementEvidencePhoto = {
  * Đồng bộ với MultisigDisbursement.sol on-chain.
  */
 export type DisbursementRecord = {
+  chainId?: number | null;
+  executorAddress?: string | null;
+  priorityQfTrust?: number;
+  priorityQfRoundId?: string | null;
+  budgetEvidenceCid?: string | null;
+  priorityQfNormalized?: number;
+  priorityMilestoneReadiness?: number;
+  priorityAging?: number;
+  priorityRank?: number;
+  priorityComputedAt?: Date | null;
+  priorityVotingOpenedAt?: Date | null;
+  /** Bản ghi cũ chưa có dữ liệu theo đợt; không suy diễn từ thứ tự tạo. */
+  batchIndex?: number | null;
+  fieldVerificationId?: string | null;
   requestId: string;                    // UUID hoặc số từ contract
   onChainRequestId: number;             // requestId trên blockchain (uint256)
   projectId: string;                    // projectId dự án
@@ -113,12 +128,17 @@ export type DisbursementRecord = {
   creationTransactionHash?: string | null;
   transactionHash: string | null;      // Hash giao dịch burn token trên blockchain
   finalizeTransactionHash: string | null;
+  /** Hash đã broadcast, chưa được xem là burn hoàn tất khi thiếu receipt đủ xác nhận. */
+  finalizeSubmittedTransactionHash?: string | null;
   /** Lease claim ngắn chặn nhiều caller cùng finalize on-chain. */
   finalizeClaimId?: string | null;
   finalizeClaimedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
   expiredAt: Date | null;              // Thời điểm hết hạn (createdAt + 7 ngày)
+  expiryTransactionHash?: string | null;
+  expiryConfirmedAt?: Date | null;
+  expiryCheckedAt?: Date | null;
   completedAt: Date | null;
 };
 
@@ -171,6 +191,19 @@ const disbursementEvidencePhotoSchema = new Schema<DisbursementEvidencePhoto>({
 }, { _id: false, strict: 'throw' });
 
 const disbursementSchema = new Schema<DisbursementRecord>({
+  chainId: { type: Number, default: null },
+  executorAddress: { type: String, lowercase: true, default: null },
+  priorityQfTrust: { type: Number, default: 0, min: 0 },
+  priorityQfRoundId: { type: String, default: null },
+  budgetEvidenceCid: { type: String, default: null },
+  priorityQfNormalized: { type: Number, default: 0, min: 0, max: 1 },
+  priorityMilestoneReadiness: { type: Number, default: 0, min: 0, max: 1 },
+  priorityAging: { type: Number, default: 0, min: 0, max: 1 },
+  priorityRank: { type: Number, default: 0, min: 0, max: 1 },
+  priorityComputedAt: { type: Date, default: null },
+  priorityVotingOpenedAt: { type: Date, default: null },
+  batchIndex: { type: Number, default: null, min: 1, validate: (value: number | null) => value === null || Number.isSafeInteger(value) },
+  fieldVerificationId: { type: String, default: null },
   requestId: { type: String, required: true, unique: true },
   onChainRequestId: { type: Number, required: true },
   projectId: { type: String, required: true, index: true },
@@ -203,11 +236,15 @@ const disbursementSchema = new Schema<DisbursementRecord>({
   creationTransactionHash: { type: String, default: null, index: true, sparse: true },
   transactionHash: { type: String, default: null },
   finalizeTransactionHash: { type: String, default: null },
+  finalizeSubmittedTransactionHash: { type: String, default: null },
   finalizeClaimId: { type: String, default: null },
   finalizeClaimedAt: { type: Date, default: null },
   createdAt: { type: Date, required: true },
   updatedAt: { type: Date, required: true },
   expiredAt: { type: Date, default: null },
+  expiryTransactionHash: { type: String, default: null },
+  expiryConfirmedAt: { type: Date, default: null },
+  expiryCheckedAt: { type: Date, default: null },
   completedAt: { type: Date, default: null }
 });
 
@@ -219,12 +256,27 @@ disbursementSchema.index({ organizationId: 1, projectId: 1 });
 disbursementSchema.index({ projectId: 1, status: 1, createdAt: -1 });
 disbursementSchema.index({ beneficiaryWalletAddress: 1 });
 disbursementSchema.index({ status: 1, createdAt: -1 });
+disbursementSchema.index({ status: 1, priorityRank: -1, createdAt: 1, requestId: 1 });
+disbursementSchema.index({ status: 1, requestId: 1 });
+disbursementSchema.index({ chainId: 1, executorAddress: 1, status: 1, expiryConfirmedAt: 1, expiryCheckedAt: 1, requestId: 1 });
 disbursementSchema.index({ payosTransferId: 1 }, { sparse: true });
 // Legacy/test records có thể chưa có id on-chain; uniqueness chỉ áp dụng khi request đã được materialize từ chain.
-disbursementSchema.index({ onChainRequestId: 1 }, { unique: true, sparse: true });
+disbursementSchema.index({ chainId: 1, executorAddress: 1, onChainRequestId: 1 }, { unique: true, partialFilterExpression: { onChainRequestId: { $type: 'number' } } });
 
 export const DisbursementMongoModel = mongoose.models?.Disbursement
   || mongoose.model<DisbursementRecord>('Disbursement', disbursementSchema);
+
+const EXECUTOR_EXPIRY_RETRY_INTERVAL_MS = 60_000;
+
+/** Nhận một ca hết hạn bằng CAS; timestamp vừa là lease ngắn vừa giúp ca lỗi nhường lượt. */
+export async function claimExecutorExpiry(scope: { chainId: number; executorAddress: string }, now: Date): Promise<DisbursementRecord | null> {
+  const retryBefore = new Date(now.getTime() - EXECUTOR_EXPIRY_RETRY_INTERVAL_MS);
+  return DisbursementMongoModel.findOneAndUpdate({
+    ...scope, status: 'EXPIRED', expiryConfirmedAt: null,
+    $or: [{ expiryCheckedAt: null }, { expiryCheckedAt: { $lte: retryBefore } }]
+  }, { $set: { expiryCheckedAt: now } }, { returnDocument: 'after', sort: { expiryCheckedAt: 1, requestId: 1 } })
+    .lean<DisbursementRecord>().exec();
+}
 
 // ============ CRUD FUNCTIONS ============
 
@@ -275,6 +327,18 @@ export async function findDisbursementByPayosTransferId(payosTransferId: string)
 /** Tìm các yêu cầu giải ngân theo trạng thái. Mục đích: phục vụ dashboard ký duyệt. */
 export async function findDisbursementsByStatus(status: DisbursementStatus): Promise<DisbursementRecord[]> {
   return DisbursementMongoModel.find({ status }).sort({ createdAt: -1 }).lean<DisbursementRecord[]>().exec();
+}
+
+/** Quét keyset khoản đang chi và Executor chờ xử lý; không tải toàn bộ lịch sử vào bộ nhớ. */
+export async function findDisbursementsForTransferReconciliation(after: string | null, limit: number): Promise<DisbursementRecord[]> {
+  return DisbursementMongoModel.find({
+    ...(after ? { requestId: { $gt: after } } : {}),
+    $or: [
+      { status: 'EXECUTING' },
+      { status: 'APPROVED', payosTransferStatus: 'PROCESSING' },
+      { status: 'APPROVED', executorAddress: { $type: 'string' }, payosTransferStatus: { $in: ['MANUAL_REVIEW', 'FAILED'] } }
+    ]
+  }).sort({ requestId: 1 }).limit(Math.max(1, Math.min(100, limit))).maxTimeMS(5000).lean<DisbursementRecord[]>().exec();
 }
 
 /**
@@ -409,8 +473,12 @@ export async function findPendingDisbursementByBeneficiary(beneficiaryWalletAddr
 
 /** Tạo mới bản ghi giải ngân. Mục đích: lưu yêu cầu rút tiền vào MongoDB. */
 export async function createDisbursementRecord(record: DisbursementRecord, session?: ClientSession): Promise<DisbursementRecord> {
-  const created = await DisbursementMongoModel.create([record], session ? { session } : undefined);
-  return created[0].toObject() as DisbursementRecord;
+  /** Tạo bản ghi và đọc lại sau khi điểm được lưu trong cùng session. */
+  const create = async (transactionSession?: ClientSession): Promise<DisbursementRecord> => {
+    const created = await DisbursementMongoModel.create([record], transactionSession ? { session: transactionSession } : undefined);
+    return created[0].toObject() as DisbursementRecord;
+  };
+  return record.status === 'PENDING' ? mutateDisbursementPriorityQueue(create, session) : create(session);
 }
 
 /** Upsert theo id request contract để event replay không tạo record giải ngân trùng. */
@@ -418,14 +486,16 @@ export async function upsertDisbursementRecordByOnChainRequestId(
   record: DisbursementRecord,
   session?: ClientSession
 ): Promise<{ record: DisbursementRecord; created: boolean }> {
-  const updateResult = await DisbursementMongoModel.updateOne(
-    { onChainRequestId: record.onChainRequestId },
-    { $setOnInsert: record },
-    { upsert: true, ...(session ? { session } : {}) }
-  ).exec();
-  const persistedRecord = await findDisbursementByOnChainRequestId(record.onChainRequestId, session);
-  if (!persistedRecord) throw new Error(`Không thể đọc lại disbursement on-chain requestId=${record.onChainRequestId}.`);
-  return { record: persistedRecord, created: updateResult.upsertedCount === 1 };
+  return mutateDisbursementPriorityQueue(async transactionSession => {
+    const updateResult = await DisbursementMongoModel.updateOne(
+      { onChainRequestId: record.onChainRequestId, chainId: record.chainId ?? null, executorAddress: record.executorAddress ?? null },
+      { $setOnInsert: record },
+      { upsert: true, ...(transactionSession ? { session: transactionSession } : {}) }
+    ).exec();
+    const persistedRecord = await findDisbursementByRequestId(record.requestId, transactionSession);
+    if (!persistedRecord) throw new Error(`Không thể đọc lại disbursement on-chain requestId=${record.onChainRequestId}.`);
+    return { record: persistedRecord, created: updateResult.upsertedCount === 1 };
+  }, session);
 }
 
 /** Cập nhật bản ghi giải ngân theo requestId. Mục đích: cập nhật trạng thái và chữ ký. */
@@ -433,12 +503,7 @@ export async function updateDisbursementByRequestId(
   requestId: string,
   payload: Partial<DisbursementRecord>
 ): Promise<DisbursementRecord | null> {
-  const updated = await DisbursementMongoModel.findOneAndUpdate(
-    { requestId },
-    { $set: buildDisbursementUpdatePayload(payload) },
-    { returnDocument: 'after' }
-  ).exec();
-  return updated ? (updated.toObject() as DisbursementRecord) : null;
+  return updateDisbursementByRequestIdWithCondition(requestId, {}, payload);
 }
 
 /** Cập nhật bản ghi theo requestId và điều kiện. Mục đích: tạo lock idempotency khi xử lý auto-transfer. */
@@ -448,13 +513,27 @@ export async function updateDisbursementByRequestIdWithCondition(
   payload: Partial<DisbursementRecord>,
   session?: ClientSession
 ): Promise<DisbursementRecord | null> {
-  const updated = await DisbursementMongoModel.findOneAndUpdate(
-    { requestId, ...condition },
-    { $set: buildDisbursementUpdatePayload(payload) },
-    { returnDocument: 'after', ...(session ? { session } : {}) }
-  ).exec();
+  /** Cập nhật có điều kiện và truyền session xuống repository để giữ nguyên tính nguyên tử. */
+  const update = async (transactionSession?: ClientSession): Promise<DisbursementRecord | null> => {
+    const updated = await DisbursementMongoModel.findOneAndUpdate(
+      { requestId, ...condition },
+      { $set: buildDisbursementUpdatePayload(payload) },
+      { returnDocument: 'after', ...(transactionSession ? { session: transactionSession } : {}) }
+    ).exec();
+    return updated ? (updated.toObject() as DisbursementRecord) : null;
+  };
+  return payload.status ? mutateDisbursementPriorityQueue(update, session) : update(session);
+}
 
-  return updated ? (updated.toObject() as DisbursementRecord) : null;
+/** Đồng bộ đúng request bị hủy cùng giao dịch đóng dự án; cập nhật lại hàng đợi trong transaction. */
+export async function rejectExecutorRequestAfterProjectClosure(scope: { projectId: string; chainId: number; executorAddress: string; onChainRequestId: number }): Promise<void> {
+  await mutateDisbursementPriorityQueue(async session => {
+    const record = await DisbursementMongoModel.findOne(scope).session(session || null).lean<DisbursementRecord>().exec();
+    if (!record) throw new Error('Request đã bị hủy trên chain đang chờ materialize để đồng bộ.');
+    if (record.status === 'REJECTED') return;
+    const updated = await DisbursementMongoModel.updateOne({ ...scope, status: 'PENDING' }, { $set: { status: 'REJECTED', updatedAt: new Date() } }, { session }).exec();
+    if (updated.modifiedCount !== 1) throw new Error('Trạng thái request không khớp event đóng dự án.');
+  });
 }
 
 /** Ghi chữ ký worker một lần theo vai; điều kiện mảng bảo vệ khi nhiều instance worker cùng quét một request. */
@@ -465,15 +544,17 @@ export async function appendDisbursementApprovalIfRoleAbsent(
   requiredApprovals: number,
   timeoutDeadline: Date | null
 ): Promise<DisbursementRecord | null> {
-  const updated = await DisbursementMongoModel.findOneAndUpdate(
+  return mutateDisbursementPriorityQueue(async session => {
+    const updated = await DisbursementMongoModel.findOneAndUpdate(
     { requestId, 'approvals.signerRole': { $ne: approval.signerRole } },
     {
       $push: { approvals: approval },
       $set: { status, requiredApprovals, timeoutDeadline, transactionHash: approval.transactionHash, updatedAt: new Date() }
     },
-    { returnDocument: 'after' }
+    { returnDocument: 'after', ...(session ? { session } : {}) }
   ).exec();
   return updated ? (updated.toObject() as DisbursementRecord) : null;
+  });
 }
 
 /** Đếm số bản ghi theo trạng thái. Mục đích: thống kê dashboard. */

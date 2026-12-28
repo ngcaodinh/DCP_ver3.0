@@ -11,8 +11,9 @@ vi.mock('../../utils/mongoTransaction', () => ({ runMongoTransaction: async (wor
 vi.mock('../../repositories/projectRepository', () => ({ findProjectById: mockFindProject, updateProjectIfStatus: mockUpdateIfStatus }));
 vi.mock('../../repositories/projectChallengeRepository', () => ({ createProjectChallengeFromRepository: mockCreateChallenge, findChallengeByProjectRoundAndUser: mockFindChallenge, countProjectChallengesByUserSinceFromRepository: mockQuota }));
 vi.mock('../../repositories/evidencePhotoRegistryRepository', () => ({ createEvidencePhotoRegistryRecordsFromRepository: mockCreateRegistry }));
-vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mockProcessPhotos, cleanupCapturedEvidencePhotos: mockCleanupPhotos }));
+vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mockProcessPhotos, cleanupCapturedEvidencePhotos: mockCleanupPhotos, releaseCapturedEvidencePhotoReservations: vi.fn() }));
 vi.mock('../../services/projectArbitration.service', () => ({ openArbitrationCase: mockOpenCase }));
+vi.mock('../../models/activeProjectChallengeModel', () => ({ ActiveProjectChallengeModel: { countDocuments: () => ({ session: () => ({ exec: async () => 0 }) }) } }));
 vi.mock('../../models/projectArbitrationModel', () => ({ ProjectArbitrationMongoModel: {} }));
 vi.mock('../../models/auditorStakeGuardModel', () => ({ acquireAuditorOpenCase: mockAcquireCase, initializeAuditorStakeGuard: vi.fn(), releaseAuditorOpenCase: mockReleaseCase }));
 

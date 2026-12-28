@@ -28,6 +28,7 @@ const { mockFindFieldReport, mockFindFieldReports, mockFindProjectsByStatus, moc
 vi.mock('../../models/authModel', () => ({ findUserById: vi.fn(), findUsersByIds: mockFindUsersByIds }));
 vi.mock('../../services/projectService', () => ({ updateProjectMilestonePlanForOrganization: vi.fn() }));
 vi.mock('../../services/projectChallenge.service', () => ({ submitProjectChallenge: vi.fn() }));
+vi.mock('../../services/disbursementFieldVerification.service', () => ({ getPendingFieldVerificationBatches: async () => new Map() }));
 vi.mock('../../services/projectActivation.service', () => ({ retryFailedProjectActivation: vi.fn() }));
 vi.mock('../../services/projectArbitration.service', () => ({ prepareArbitrationVoteSignature: vi.fn(), recoverDeadLetterProjectArbitrationOnChainDecision: vi.fn(), voteOnArbitration: mockVoteOnArbitration }));
 vi.mock('../../services/auditorFieldReport.service', () => ({ submitAuditorFieldReport: vi.fn() }));

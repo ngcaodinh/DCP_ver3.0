@@ -4,7 +4,8 @@ import {
   createDepositRequest,
   getDepositTransactionStatus,
   processDepositWebhook,
-  reconcilePendingDepositPayment
+  reconcilePendingDepositPayment,
+  recoverDepositMintReceipt
 } from '../services/depositService';
 import { findDepositTransactionByOrderCode, listRecentDepositTransactionsByUserId } from '../models/depositModel';
 import { findUserById } from '../models/authModel';
@@ -162,7 +163,7 @@ export async function handleDepositWebhook(request: Request, response: Response)
 
 /**
  * Hàm lấy trạng thái giao dịch deposit theo orderCode.
- * Mục đích: cho frontend truy vấn tiến trình thanh toán và mint token.
+ * Kiểm chủ sở hữu trước đối soát PayOS hoặc khôi phục receipt trong các lần polling.
  */
 export async function handleGetDepositStatus(request: Request, response: Response): Promise<void> {
   const authenticatedRequest = request as Request & { authenticatedUser?: { userId: string; role: string } };
@@ -175,10 +176,8 @@ export async function handleGetDepositStatus(request: Request, response: Respons
   const shouldReconcileWithPayos = request.query.reconcile === 'true';
 
   try {
-    // Khi browser vừa redirect từ PayOS, đối soát trước timeout nội bộ để không bỏ sót callback đến muộn.
-    let transaction = shouldReconcileWithPayos
-      ? await findDepositTransactionByOrderCode(orderCode)
-      : await getDepositTransactionStatus(orderCode);
+    // Chỉ đọc trước kiểm chủ sở hữu; timeout và phục hồi có thể ghi trạng thái nên phải chạy sau quyền truy cập.
+    let transaction = await findDepositTransactionByOrderCode(orderCode);
     if (!transaction) {
       response.status(404).json({ message: 'Không tìm thấy giao dịch theo orderCode.' });
       return;
@@ -194,6 +193,11 @@ export async function handleGetDepositStatus(request: Request, response: Respons
       transaction = await reconcilePendingDepositPayment(transaction);
       if (transaction.status === 'PENDING_PAYMENT') {
         transaction = await getDepositTransactionStatus(orderCode) || transaction;
+      }
+    } else {
+      transaction = await getDepositTransactionStatus(orderCode) || transaction;
+      if (transaction.status === 'PAYMENT_CONFIRMED' || (transaction.status === 'FAILED' && transaction.paymentConfirmedAt)) {
+        transaction = await recoverDepositMintReceipt(transaction);
       }
     }
 

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { determineAssuranceLevel, EVIDENCE_ASSURANCE_POLICY } from '../constants/evidenceAssurancePolicy';
+import { determineAssuranceLevel, EVIDENCE_ASSURANCE_POLICY, type QrAnchorScan } from '../constants/evidenceAssurancePolicy';
 import { EVIDENCE_CAPTURE_POLICY, type ConstraintBundle, type EvidenceSensorWindowFix, type PositioningSource } from '../constants/evidenceCapturePolicy';
 import { type EvidencePhotoModule } from '../models/evidencePhotoRegistryModel';
 import { findGeofenceByProjectId } from '../models/projectGeofenceModel';
@@ -12,6 +12,7 @@ import { findLastGoodFixBeforeInTrack, releaseSessionPhotos, reserveSessionPhoto
 import type { FieldSessionRecord } from '../models/fieldSessionModel';
 import { buildReachabilityEllipse } from './reachabilityConstraint.service';
 import { recordEvidenceAssuranceTelemetry } from './evidenceAssuranceTelemetry.service';
+import { validateQrAnchorScanForEvidence } from './qrAnchorWindow.service';
 
 export interface CapturedEvidencePhotoInput {
   fileName: string;
@@ -149,6 +150,7 @@ export async function processCapturedEvidencePhotos(input: {
   }>();
   const reservedPhotoCountBySessionId = new Map<string, { photoCount: number; reservationId: string }>();
   const sessionSnapshots = new Map<string, FieldSessionRecord>();
+  const qrAnchorScanByPhoto = new Map<CapturedEvidencePhotoInput, QrAnchorScan>();
 
   for (const item of decoded) {
     const capturedAtClient = new Date(item.photo.capturedAtClient);
@@ -228,6 +230,23 @@ export async function processCapturedEvidencePhotos(input: {
   const existingPhotos = await Promise.all(photoHashes.map(contentSha256 => findEvidencePhotoRegistryBySha256FromRepository(contentSha256)));
   if (existingPhotos.some(Boolean)) throw new ApplicationError('Ảnh này đã được dùng cho bản ghi khác.', 409, 'DUPLICATE_EVIDENCE_PHOTO');
 
+  await Promise.all(decoded.map(async item => {
+    const normalizedMetadata = normalizedMetadataByPhoto.get(item.photo);
+    if (!normalizedMetadata) throw new ApplicationError('Không thể chuẩn hóa metadata ảnh.', 500, 'INTERNAL_ERROR');
+    const qrAnchorScan = await validateQrAnchorScanForEvidence({
+      qrAnchorWindowId: normalizedMetadata.qrAnchorWindowId,
+      fieldSessionId: normalizedMetadata.fieldSessionId,
+      projectId: input.projectId,
+      ownerUserId: input.ownerUserId,
+      capturedAt: new Date(new Date(item.photo.capturedAtClient).getTime() + normalizedMetadata.clockOffsetMs)
+    });
+    // Khi client tự khai QR, server phải buộc nó là lượt quét hợp lệ thay vì âm thầm hạ mức assurance.
+    if (normalizedMetadata.qrAnchorWindowId && (!qrAnchorScan.isValid || !qrAnchorScan.isWithinServerWindow)) {
+      throw new ApplicationError('Mốc QR không hợp lệ, đã hết hạn hoặc không thuộc phiên thực địa.', 400, 'CONSTRAINT_CONFLICT');
+    }
+    qrAnchorScanByPhoto.set(item.photo, qrAnchorScan);
+  }));
+
   const storedPhotos: StoredEvidencePhoto[] = [];
   const uploadedPhotoCleanupCandidates: Array<Pick<StoredEvidencePhoto, 'cid' | 'contentSha256'>> = [];
   const successfullyReservedPhotoCountBySessionId = new Map<string, { photoCount: number; reservationId: string }>();
@@ -260,6 +279,7 @@ export async function processCapturedEvidencePhotos(input: {
         isLowAccuracyOverride: item.photo.lowAccuracyOverride,
         fieldSessionId: normalizedMetadata.fieldSessionId,
         accuracyMeters: normalizedMetadata.accuracyMeters,
+        qrAnchorScan: qrAnchorScanByPhoto.get(item.photo),
         isClockSkewDegraded: normalizedMetadata.isClockSkewDegraded,
         isGeolocationTimestampDegraded: normalizedMetadata.isGeolocationTimestampDegraded
       });

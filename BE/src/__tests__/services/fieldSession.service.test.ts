@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FieldSessionRecord } from '../../models/fieldSessionModel';
+const newAggregateMocks = vi.hoisted(() => ({ active: vi.fn(), verification: vi.fn(), cerf: vi.fn(), intent: vi.fn() }));
+vi.mock('../../models/disbursementCreationIntentModel', () => ({ DisbursementCreationIntentMongoModel: { exists: newAggregateMocks.intent } }));
+vi.mock('../../models/activeProjectChallengeModel', () => ({ ActiveProjectChallengeModel: { exists: newAggregateMocks.active } }));
+vi.mock('../../models/disbursementFieldVerificationModel', () => ({ DisbursementFieldVerificationMongoModel: { exists: newAggregateMocks.verification } }));
+vi.mock('../../models/emergencyDisbursementModel', () => ({ EmergencyDisbursementMongoModel: { exists: newAggregateMocks.cerf } }));
 
 const { mockFindSession, mockReplaceTrackPoints, mockFindRecoverableReservations, mockMarkReservationForRelease, mockReleaseSlots, mockChallengeExists, mockFieldReportExists, mockListingExists, mockDisbursementExists } = vi.hoisted(() => ({
   mockFindSession: vi.fn(),
@@ -14,6 +19,7 @@ const { mockFindSession, mockReplaceTrackPoints, mockFindRecoverableReservations
 }));
 
 vi.mock('../../models/fieldSessionModel', () => ({
+  commitFieldSessionPhotoReservation: vi.fn().mockResolvedValue(true),
   findFieldSessionById: mockFindSession,
   findRecoverableFieldSessionPhotoReservations: mockFindRecoverableReservations,
   markFieldSessionPhotoReservationForRelease: mockMarkReservationForRelease,
@@ -57,6 +63,7 @@ function createSession(overrides: Partial<FieldSessionRecord> = {}): FieldSessio
 describe('field session service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Object.values(newAggregateMocks).forEach(mock => mock.mockResolvedValue(null));
     mockReplaceTrackPoints.mockResolvedValue(createSession());
     mockFindRecoverableReservations.mockResolvedValue([]);
     mockMarkReservationForRelease.mockResolvedValue(undefined);
@@ -153,5 +160,14 @@ describe('field session service', () => {
     await expect(reconcilePendingSessionPhotoReleases()).resolves.toBe(1);
 
     expect(mockReleaseSlots).toHaveBeenCalledWith('session-1', 'auditor-1', 1, 'retry-after-mark-failure');
+  });
+
+  it.each(['active', 'verification', 'cerf', 'intent'] as const)('không hoàn quota đã commit ở aggregate %s', async aggregate => {
+    newAggregateMocks[aggregate].mockResolvedValue({ _id: 'saved' });
+    mockFindRecoverableReservations.mockResolvedValue([{ fieldSessionId: 'session-1', auditorUserId: 'auditor-1', photoReservations: [{ reservationId: 'committed-photo', photoCount: 1, status: 'HELD' }] }]);
+    await expect(reconcilePendingSessionPhotoReleases()).resolves.toBe(0);
+    expect(newAggregateMocks[aggregate]).toHaveBeenCalledWith({ [`${aggregate === 'cerf' ? 'postAuditPhotos' : aggregate === 'active' ? 'evidencePhotos' : aggregate === 'intent' ? 'payload.evidencePhotos' : 'photos'}.fieldSessionReservationId`]: 'committed-photo' });
+    expect(mockMarkReservationForRelease).not.toHaveBeenCalled();
+    expect(mockReleaseSlots).not.toHaveBeenCalled();
   });
 });

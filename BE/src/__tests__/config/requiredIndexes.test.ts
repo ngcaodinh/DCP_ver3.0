@@ -63,6 +63,39 @@ describe('verifyRequiredCommitteeGovernanceIndexes', () => {
     expect(mocks.warn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { sparse: true },
+    { partialFilterExpression: { lockName: 'disbursement-service-signers' } },
+    { expireAfterSeconds: 0 }
+  ])('không nhận index khóa có phạm vi/TTL sai %j', async options => {
+    process.env.NODE_ENV = 'production';
+    vi.spyOn(mongoose.connection, 'collection').mockImplementation(collectionName => ({
+      indexes: vi.fn().mockResolvedValue(collectionName === 'technical_signer_execution_locks'
+        ? [{ ...REQUIRED_INDEXES[collectionName][0], ...options }]
+        : REQUIRED_INDEXES[collectionName] || [])
+    }) as never);
+    await expect(verifyRequiredCommitteeGovernanceIndexes()).rejects.toThrow('technical_signer_execution_locks.lockName_1');
+  });
+
+  it('chặn TTL phụ xóa document khóa dù unique lockName đúng', async () => {
+    process.env.NODE_ENV = 'production';
+    vi.spyOn(mongoose.connection, 'collection').mockImplementation(collectionName => ({
+      indexes: vi.fn().mockResolvedValue(collectionName === 'technical_signer_execution_locks'
+        ? [...REQUIRED_INDEXES[collectionName], { name: 'leaseExpiresAt_1', key: { leaseExpiresAt: 1 }, expireAfterSeconds: 0 }]
+        : REQUIRED_INDEXES[collectionName] || [])
+    }) as never);
+    await expect(verifyRequiredCommitteeGovernanceIndexes()).rejects.toThrow('technical_signer_execution_locks.lockName_1');
+  });
+
+  it('mỗi collection chỉ đọc index một lần trong một lượt kiểm tra', async () => {
+    process.env.NODE_ENV = 'production';
+    const collection = vi.spyOn(mongoose.connection, 'collection').mockImplementation(collectionName => ({
+      indexes: vi.fn().mockResolvedValue(REQUIRED_INDEXES[collectionName] || [])
+    }) as never);
+    await verifyRequiredCommitteeGovernanceIndexes();
+    expect(collection).toHaveBeenCalledTimes(3);
+  });
+
   it('lan truyen loi MongoDB de production khong bo qua gate startup', async () => {
     process.env.NODE_ENV = 'production';
     const databaseFailure = new Error('MongoDB unavailable');

@@ -1,4 +1,5 @@
 import Queue from 'bull';
+import { createHash } from 'node:crypto';
 import { getLogger } from '../config/logger';
 import { getRedisClientIfReady } from '../config/redis';
 import { extractErrorMessage } from '../utils/extractErrorMessage';
@@ -86,6 +87,8 @@ export const NOTIFICATION_ALLOWLIST: Record<NotificationType, NotificationChanne
   OVERRIDE_APPROVED: ['IN_APP', 'EMAIL', 'PUSH'],
   SBT_MINT_FAILED: ['IN_APP', 'EMAIL', 'PUSH'],
   COMMITTEE_RESIGN_REQUIRED: ['IN_APP'],
+  CERF_SIGNATURE_REQUIRED: ['IN_APP', 'EMAIL'],
+  CERF_POST_AUDIT_OVERDUE: ['IN_APP'],
   SYSTEM: ['IN_APP']
 };
 
@@ -182,9 +185,22 @@ export async function enqueueNotification(
     attempts: 1,
     priority: options?.priority ?? NOTIFICATION_BULL_PRIORITY[jobData.priority]
   };
+  // Cùng hồ sơ/người nhận/lần thử chỉ có một job dù nhiều worker CERF cùng phục hồi.
+  if (jobData.notificationType === 'CERF_SIGNATURE_REQUIRED') {
+    jobOptions.jobId = `cerf-${createHash('sha256').update(jobData.notificationId).digest('hex')}-${jobData.attemptNumber}`;
+  }
   if (options?.delay !== undefined) jobOptions.delay = options.delay;
 
   try {
+    if (jobOptions.jobId) {
+      const existing = await queue.getJob(jobOptions.jobId);
+      if (existing) {
+        const state = await existing.getState();
+        if (state !== 'completed' && state !== 'failed') return { jobId: existing.id, enqueued: true };
+        // Notification trong DB vẫn chưa xong: thay job terminal để phục hồi throttle hoặc enqueue retry bị lỗi.
+        await existing.remove();
+      }
+    }
     const job = await queue.add(jobData, jobOptions);
     logger.info('Notification job enqueued.', {
       notificationId: jobData.notificationId,

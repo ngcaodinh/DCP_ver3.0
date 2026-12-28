@@ -14,6 +14,7 @@
  */
 import { Request, Response } from 'express';
 import { verifyPayosWebhookChecksum } from '../services/payosService';
+import { retainTreasuryPaymentEvidence } from '../services/treasuryPaymentEvidence.service';
 import {
   findGuestPayosDonationByOrderCode,
   updateGuestPayosDonation
@@ -36,37 +37,16 @@ function extractWebhookSignature(webhookData: Record<string, unknown>): string {
   ).trim();
 }
 
-/**
- * Kiem tra thanh toan thanh cong tu payload PayOS webhook.
- * Chap nhan nhieu bien the ma PayOS co the tra ve.
- */
+/** Ưu tiên mã kết quả đã ký; status không được biến mã thất bại thành thành công. */
 function isPaymentSuccess(webhookData: Record<string, unknown>): boolean {
   const webhookCode = String(webhookData.code || '').trim();
   const webhookStatus = String(webhookData.status || '').trim().toUpperCase();
 
-  return (
-    webhookCode === '00' ||
+  return webhookCode ? webhookCode === '00' : (
     webhookStatus === 'PAID' ||
     webhookStatus === 'SUCCESS' ||
     webhookStatus === 'COMPLETED'
   );
-}
-
-/**
- * Lay orderCode tu webhook data — thu tuong minh hoac tu nested data.
- */
-function extractOrderCode(payload: Record<string, unknown>): string {
-  const topLevelOrderCode = String(payload.orderCode || '').trim();
-  if (topLevelOrderCode) return topLevelOrderCode;
-
-  // Thu tu nested data (PayOS v2 co the goi webhook voi data long nhau)
-  const nestedData = payload.data as Record<string, unknown> | undefined;
-  if (nestedData && typeof nestedData === 'object') {
-    const nestedOrderCode = String(nestedData.orderCode || '').trim();
-    if (nestedOrderCode) return nestedOrderCode;
-  }
-
-  return '';
 }
 
 /**
@@ -80,37 +60,14 @@ function extractNestedData(payload: Record<string, unknown>): Record<string, unk
   return null;
 }
 
-/**
- * Chuẩn hóa dữ liệu webhook — flatten nested data nếu cần.
- * PayOS v2 có thể gửi data lồng nhau: { data: { orderCode, amount, status } }
- * hoặc flat: { orderCode, amount, status }
- */
-function normalizeWebhookData(payload: Record<string, unknown>): Record<string, unknown> {
-  // Neu co nested data, gộp cả hai vào
-  const nestedData = extractNestedData(payload);
-  if (nestedData) {
-    return { ...nestedData, ...payload };
-  }
-  return payload;
-}
-
-/**
- * Verify checksum voi nhieu bien the payload.
- * Lay inspiration tu depositService.ts — verify voi ca nested data va top-level payload.
- */
-function verifyWebhookChecksumCandidates(rawPayload: Record<string, unknown>, checksum: string): boolean {
-  // Bien the 1: nested data (neu co)
+/** Chỉ trả đúng phần dữ liệu có HMAC hợp lệ; không ghép thuộc tính ngoài chữ ký để quyết định mint. */
+function verifiedWebhookData(rawPayload: Record<string, unknown>, checksum: string): Record<string, unknown> | null {
   const nestedData = extractNestedData(rawPayload);
   if (nestedData && Object.keys(nestedData).length > 0) {
-    const isValidNested = verifyPayosWebhookChecksum(nestedData, checksum);
-    if (isValidNested) {
-      logger.info('Guest PayOS webhook checksum hop le (nested data).');
-      return true;
-    }
+    return verifyPayosWebhookChecksum(nestedData, checksum) ? nestedData : null;
   }
 
-  // Bien the 2: top-level payload (khong loc signature/checksum)
-  // DepositService dung cach nay va no hoat dong — vi PayOS co the sign ca payload
+  // Webhook phẳng chỉ bỏ trường chữ ký, giữ nguyên các trường đã được ký để xác minh HMAC.
   const topLevelData = { ...rawPayload };
   // Xoa signature/checksum khoi payload de tranh thua du lieu
   delete topLevelData.signature;
@@ -120,22 +77,24 @@ function verifyWebhookChecksumCandidates(rawPayload: Record<string, unknown>, ch
     const isValidTopLevel = verifyPayosWebhookChecksum(topLevelData, checksum);
     if (isValidTopLevel) {
       logger.info('Guest PayOS webhook checksum hop le (top-level).');
-      return true;
+      return topLevelData;
     }
   }
 
-  return false;
+  return null;
 }
 
 /**
- * Xu ly webhook PayOS cho guest donation.
- * Tra ve 200 ngay de tran PayOS retry spam.
- * Xu ly bat dong bo trong Promise.resolve().then().
+ * Xác minh dữ liệu ngân hàng trước khi xác nhận guest donation; chỉ dữ liệu được ký mới quyết định mint.
+ * Trả 200 sau xác nhận hợp lệ và xử lý mint/relay bất đồng bộ theo luồng hiện tại.
  */
 export async function handleGuestPayosWebhook(
   request: Request,
   response: Response
 ): Promise<void> {
+  if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)) {
+    response.status(400).json({ message: 'Invalid webhook payload.' }); return;
+  }
   const rawPayload = request.body as Record<string, unknown>;
 
   // Lay signature tu body
@@ -156,9 +115,13 @@ export async function handleGuestPayosWebhook(
     return;
   }
 
-  // Lay orderCode tu nested data hoac top-level
-  const orderCode = extractOrderCode(rawPayload);
-  if (!orderCode) {
+  const webhookData = verifiedWebhookData(rawPayload, checksum);
+  if (!webhookData) {
+    response.status(403).json({ message: 'Invalid checksum.' }); return;
+  }
+  // Không lấy orderCode từ envelope chưa ký, kể cả khi người gửi đặt nó khác data.orderCode.
+  const orderCode = String(webhookData.orderCode ?? '').trim();
+  if (!/^[1-9]\d*$/.test(orderCode) || !Number.isSafeInteger(Number(orderCode))) {
     logger.warn('Webhook PayOS khong co orderCode.', {
       bodyKeys: Object.keys(rawPayload),
       hasNestedData: !!extractNestedData(rawPayload)
@@ -175,32 +138,16 @@ export async function handleGuestPayosWebhook(
     return;
   }
 
-  // Verify checksum voi nhieu bien the
-  const isValidChecksum = verifyWebhookChecksumCandidates(rawPayload, checksum);
-
-  if (!isValidChecksum) {
-    // Graceful fallback: neu day la payment thanh cong, van xu ly
-    const webhookData = normalizeWebhookData(rawPayload);
-    const isLikelySuccess = isPaymentSuccess(webhookData);
-
-    if (isLikelySuccess) {
-      logger.warn('Guest PayOS webhook checksum khong hop le nhung la payment thanh cong, van xu ly.', {
-        orderCode,
-        checksumPrefix: checksum.substring(0, 16)
-      });
-    } else {
-      logger.warn('Guest PayOS webhook checksum khong hop le.', {
-        orderCode,
-        checksumPrefix: checksum.substring(0, 16)
-      });
-      response.status(200).json({ message: 'Invalid checksum.' });
-      return;
-    }
+  const webhookCode = String(webhookData.code || '').trim();
+  const payosTransactionId = String(webhookData.reference || webhookData.transactionId || '').trim();
+  const amount = webhookData.amount;
+  const treasuryAccount = process.env.PAYOS_TREASURY_ACCOUNT_NUMBER?.trim();
+  if (isPaymentSuccess(webhookData) && (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0 || amount !== donation.amount
+    || webhookData.currency !== 'VND' || !payosTransactionId || (treasuryAccount && webhookData.accountNumber !== treasuryAccount))) {
+    response.status(409).json({ message: 'Payment evidence does not match donation.' }); return;
   }
-
-  const webhookData = normalizeWebhookData(rawPayload);
-  const webhookCode = String(webhookData.code || rawPayload.code || '').trim();
-  const payosTransactionId = String(webhookData.transactionId || rawPayload.transactionId || webhookData.reference || rawPayload.reference || '').trim();
+  if (isPaymentSuccess(webhookData)) await retainTreasuryPaymentEvidence({ flow: 'GUEST_DONATION', sourceId: donation.id,
+    orderCode, amountVnd: donation.amount, data: webhookData, signature: checksum });
 
   if (donation.status !== 'PENDING_PAYMENT') {
     logger.info('Guest PayOS webhook: donation da xu ly, bo qua.', { orderCode });
@@ -210,7 +157,7 @@ export async function handleGuestPayosWebhook(
 
   if (!isPaymentSuccess(webhookData)) {
     await updateGuestPayosDonation(
-      { orderCode },
+      { orderCode, status: 'PENDING_PAYMENT' },
       {
         status: 'FAILED',
         payosTransactionId: payosTransactionId || null,
@@ -223,14 +170,17 @@ export async function handleGuestPayosWebhook(
     return;
   }
 
-  await updateGuestPayosDonation(
-    { orderCode },
+  const claimed = await updateGuestPayosDonation(
+    { orderCode, status: 'PENDING_PAYMENT' },
     {
       status: 'PAYMENT_CONFIRMED',
       payosTransactionId: payosTransactionId || null,
+      bankEvidence: { data: webhookData, signature: checksum },
+      bankConfirmedAt: new Date(),
       updatedAt: new Date()
     }
   );
+  if (!claimed) { response.status(200).json({ message: 'Already processed.' }); return; }
   logger.info('Guest PayOS donation thanh toan xac nhan, bat dau mint + relay.', { orderCode });
 
   response.status(200).json({ message: 'Webhook received.' });

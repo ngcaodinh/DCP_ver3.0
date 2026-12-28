@@ -84,6 +84,7 @@ export type PendingReviewBankAccount = {
 };
 
 export type PendingReviewItem = {
+  manualDecisionAllowed: boolean;
   queueId: string;
   requestId: string;
   projectId: string;
@@ -379,9 +380,14 @@ export async function getManualReviewDetail(
   };
 }
 
-/**
- * Admin approve thủ công sau khi provider được đối soát terminal-safe, rồi enqueue retry PayOS.
- */
+/** Chặn quyết định legacy làm mất nghĩa vụ Executor khi chưa có chứng cứ không thể chi muộn. */
+function assertLegacyManualDecision(disbursement: DisbursementRecord): void {
+  if (disbursement.executorAddress) {
+    throw new ApplicationError('Khoản Executor phải đối soát giao dịch gốc; chưa có chứng cứ để phát lệnh mới hoặc đóng nghĩa vụ chi.', 409, 'RECONCILIATION_REQUIRED');
+  }
+}
+
+/** Admin duyệt lại hồ sơ legacy sau đối soát provider; Executor tiếp tục giữ nghĩa vụ gốc. */
 export async function manualApprove(
   requestId: string,
   adminUserId: string,
@@ -408,6 +414,7 @@ export async function manualApprove(
 
   try {
     const disbursement = await ensureManualReviewDisbursement(requestId);
+    assertLegacyManualDecision(disbursement);
     const providerSnapshot = await reconcileProviderBeforeManualAction(disbursement);
     ensureProviderAllowsManualDecision(providerSnapshot, requestId);
 
@@ -506,6 +513,7 @@ export async function manualReject(
 
   try {
     const disbursement = await ensureManualReviewDisbursement(requestId);
+    assertLegacyManualDecision(disbursement);
     const providerSnapshot = await reconcileProviderBeforeManualAction(disbursement);
     ensureProviderAllowsManualDecision(providerSnapshot, requestId);
 
@@ -935,6 +943,7 @@ function formatToPendingReviewItem(
   disbursement: DisbursementRecord
 ): PendingReviewItem {
   return {
+    manualDecisionAllowed: !disbursement.executorAddress,
     queueId: queueItem.queueId,
     requestId: disbursement.requestId,
     projectId: disbursement.projectId,

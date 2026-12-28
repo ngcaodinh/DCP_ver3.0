@@ -19,7 +19,7 @@ vi.mock('../../models/auditorListingVerificationModel', () => ({
 vi.mock('../../repositories/evidencePhotoRegistryRepository', () => ({ createEvidencePhotoRegistryRecordsFromRepository: mocks.createRegistry }));
 vi.mock('../../repositories/projectChallengeRepository', () => ({ findChallengeByProjectRoundAndUser: mocks.findChallenge }));
 vi.mock('../../repositories/projectRepository', () => ({ findProjectById: mocks.findProject }));
-vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mocks.processPhotos, cleanupCapturedEvidencePhotos: mocks.cleanupPhotos }));
+vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mocks.processPhotos, cleanupCapturedEvidencePhotos: mocks.cleanupPhotos, releaseCapturedEvidencePhotoReservations: vi.fn() }));
 vi.mock('../../utils/mongoTransaction', () => ({ runMongoTransaction: mocks.transaction }));
 
 import { submitAuditorListingVerification } from '../../services/auditorListingVerification.service';

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import mongoose, { Schema } from 'mongoose';
+import mongoose, { Schema, type ClientSession } from 'mongoose';
 import type { PositioningSource } from '../constants/evidenceCapturePolicy';
 
 export type FieldSessionStatus = 'ACTIVE' | 'CLOSED' | 'EXPIRED';
@@ -15,7 +15,8 @@ export interface FieldTrackPoint {
 export interface FieldSessionPhotoReservation {
   reservationId: string;
   photoCount: number;
-  status: 'HELD' | 'RELEASE_PENDING' | 'RELEASED';
+  status: 'HELD' | 'COMMITTED' | 'RELEASE_PENDING' | 'RELEASED';
+  reservedAt?: Date;
 }
 
 export interface FieldSessionRecord {
@@ -48,7 +49,8 @@ const trackPointSchema = new Schema<FieldTrackPoint>({
 const photoReservationSchema = new Schema<FieldSessionPhotoReservation>({
   reservationId: { type: String, required: true },
   photoCount: { type: Number, required: true, min: 1 },
-  status: { type: String, enum: ['HELD', 'RELEASE_PENDING', 'RELEASED'], required: true }
+  status: { type: String, enum: ['HELD', 'COMMITTED', 'RELEASE_PENDING', 'RELEASED'], required: true },
+  reservedAt: { type: Date }
 }, { _id: false, strict: 'throw' });
 
 const fieldSessionSchema = new Schema<FieldSessionRecord>({
@@ -72,6 +74,7 @@ const fieldSessionSchema = new Schema<FieldSessionRecord>({
 
 fieldSessionSchema.index({ auditorUserId: 1, projectId: 1, startedAt: -1 });
 fieldSessionSchema.index({ status: 1, sessionKeyExpiresAt: 1 });
+fieldSessionSchema.index({ 'photoReservations.status': 1, 'photoReservations.reservedAt': 1 });
 
 export const FieldSessionMongoModel = mongoose.models?.FieldSession
   || mongoose.model<FieldSessionRecord>('FieldSession', fieldSessionSchema);
@@ -143,7 +146,7 @@ export async function reserveFieldSessionPhotoSlots(
     {
       $inc: { submittedPhotoCount: photoCount },
       $set: { updatedAt: new Date() },
-      ...(reservationId ? { $push: { photoReservations: { reservationId, photoCount, status: 'HELD' } } } : {})
+      ...(reservationId ? { $push: { photoReservations: { reservationId, photoCount, status: 'HELD', reservedAt: new Date() } } } : {})
     },
     { returnDocument: 'after' }
   ).lean<FieldSessionRecord>().exec();
@@ -161,6 +164,14 @@ export async function releaseFieldSessionPhotoSlots(fieldSessionId: string, audi
   ).exec();
 }
 
+/** Khóa quota trong cùng transaction lưu chứng cứ; worker đã hoàn quota thì request buộc rollback. */
+export async function commitFieldSessionPhotoReservation(fieldSessionId: string, auditorUserId: string, reservationId: string, photoCount: number, session?: ClientSession): Promise<boolean> {
+  const result = await FieldSessionMongoModel.updateOne({ fieldSessionId, auditorUserId,
+    photoReservations: { $elemMatch: { reservationId, photoCount, status: { $in: ['HELD', 'COMMITTED'] } } }
+  }, { $set: { 'photoReservations.$.status': 'COMMITTED', updatedAt: new Date() } }, { session }).exec();
+  return result.matchedCount === 1;
+}
+
 /** Đánh dấu bù trừ trước khi đổi quota để lỗi tạm thời còn một ý định bền vững cho worker khôi phục. */
 export async function markFieldSessionPhotoReservationForRelease(fieldSessionId: string, auditorUserId: string, photoCount: number, reservationId?: string): Promise<void> {
   if (!reservationId) return;
@@ -171,9 +182,13 @@ export async function markFieldSessionPhotoReservationForRelease(fieldSessionId:
 }
 
 /** Lấy reservation còn HELD hoặc đã có ý định hoàn để worker đối chiếu evidence nghiệp vụ trước khi hoàn quota. */
-export async function findRecoverableFieldSessionPhotoReservations(limit: number): Promise<Array<Pick<FieldSessionRecord, 'fieldSessionId' | 'auditorUserId' | 'photoReservations'>>> {
+export async function findRecoverableFieldSessionPhotoReservations(limit: number, heldBefore: Date): Promise<Array<Pick<FieldSessionRecord, 'fieldSessionId' | 'auditorUserId' | 'photoReservations'>>> {
   return FieldSessionMongoModel.find(
-    { 'photoReservations.status': { $in: ['HELD', 'RELEASE_PENDING'] } },
+    { photoReservations: { $elemMatch: { $or: [
+      { status: 'RELEASE_PENDING' },
+      { status: 'HELD', reservedAt: { $lte: heldBefore } },
+      { status: 'HELD', reservedAt: { $exists: false } }
+    ] } } },
     { fieldSessionId: 1, auditorUserId: 1, photoReservations: 1 }
   ).limit(limit).lean<Array<Pick<FieldSessionRecord, 'fieldSessionId' | 'auditorUserId' | 'photoReservations'>>>().exec();
 }

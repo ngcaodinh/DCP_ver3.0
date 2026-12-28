@@ -141,6 +141,30 @@ export async function aggregateDonationSummariesByProjectIds(projectIds: string[
   return new Map(aggregateResult.map(item => [item._id, { totalAmount: item.totalAmount, donationCount: item.donationCount }]));
 }
 
+/** Tổng hợp donation INDEXED trong cửa sổ Round cho nhiều dự án, tránh N+1 khi chốt Matching Pool. */
+export async function aggregateDonationSummariesByProjectIdsInTimeRange(
+  projectIds: string[],
+  startedAt: Date,
+  endedAt: Date
+): Promise<Map<string, { totalAmount: number; donationCount: number }>> {
+  const normalizedProjectIds = [...new Set(projectIds.map(projectId => String(projectId || '').trim()).filter(Boolean))];
+  if (!normalizedProjectIds.length) return new Map();
+  const aggregateResult = await DonationMongoModel.aggregate<{ _id: string; totalAmount: number; donationCount: number }>([
+    { $match: { projectId: { $in: normalizedProjectIds }, donationStatus: 'INDEXED', timestamp: { $gte: startedAt, $lte: endedAt } } },
+    { $group: { _id: '$projectId', totalAmount: { $sum: '$amount' }, donationCount: { $sum: 1 } } }
+  ]);
+  return new Map(aggregateResult.map(item => [item._id, { totalAmount: item.totalAmount, donationCount: item.donationCount }]));
+}
+
+/** Liệt kê dự án có donation hợp lệ trong Round để tập dự án nhận matching không phụ thuộc input từ client. */
+export async function findProjectIdsWithIndexedDonationsInTimeRange(startedAt: Date, endedAt: Date): Promise<string[]> {
+  const rows = await DonationMongoModel.distinct('projectId', {
+    donationStatus: 'INDEXED',
+    timestamp: { $gte: startedAt, $lte: endedAt }
+  }).exec();
+  return rows.map(projectId => String(projectId).trim()).filter(Boolean);
+}
+
 /** Hàm lấy block lớn nhất đã index. Mục đích: hỗ trợ endpoint sync event chỉ đọc block mới. */
 export async function findLatestIndexedBlockNumber(): Promise<number> {
   const latestRecord = await DonationMongoModel.findOne({}).sort({ blockNumber: -1 }).lean<DonationRecord>().exec();

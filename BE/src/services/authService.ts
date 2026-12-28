@@ -40,7 +40,7 @@ const refreshTokenExpirationMs = parseDurationToMilliseconds(
   jsonWebTokenConfig.refreshTokenExpiresIn,
   24 * 60 * 60 * 1000
 );
-const GOVERNANCE_WALLET_LOGIN_ROLES = new Set(['admin', 'executive_chair', 'executive_member']);
+const GOVERNANCE_WALLET_LOGIN_ROLES = new Set(['admin', 'executive_chair', 'executive_member', 'regulatory']);
 
 type GoogleUserProfile = {
   email: string;
@@ -521,7 +521,7 @@ export async function loginWithGoogle(
   };
 }
 
-/** Xác minh chữ ký MetaMask, tiêu thụ nonce một lần và phát phiên quản trị cho tài khoản đã được cấp ghế. */
+/** Xác minh MetaMask, tiêu thụ nonce một lần và phát phiên cho ghế hoặc Regulatory đã được liên kết ví. */
 export async function loginWithWallet(
   walletAddress: string,
   nonce: string,

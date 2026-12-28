@@ -9,6 +9,10 @@ import { getRedisClientIfReady } from '../config/redis';
 import { createInMemoryCache } from '../utils/inMemoryCache';
 import { parseRoundIdToTimeWindow, normalizeRoundIdForCacheKey } from '../utils/roundId.utils';
 import { TRUST_SCORE_FALLBACK, UNKNOWN_STATUS_SCORE } from '../types/trust-score.types';
+import {
+  QF_PERSONAL_CAP_AMOUNT,
+  QF_PERSONAL_CAP_ENABLED
+} from '../constants/qfCapPolicy';
 import type {
   QfRankingEntry,
   QfRankingResponse,
@@ -26,6 +30,7 @@ import {
   findDonationsByProjectIdInTimeRange
 } from '../models/donationModel';
 import { getTrustScoresByDonorAddresses } from '../repositories/donorTrustScoreRepository';
+import { findQfRoundById } from '../models/qfRoundModel';
 
 const logger = getLogger();
 
@@ -34,8 +39,13 @@ const logger = getLogger();
  * Tăng version mỗi khi thay đổi cấu trúc response để tránh serve stale data từ deployment cũ.
  * v1 → v2: thêm field skippedDonors, fix overflow guard.
  * v2 → v3: cache full ranking để pagination, sortBy và myRanking dùng chung một payload.
+ * v3 → v4: thêm metadata minh bạch cho trần cá nhân QF.
+ * v4 → v5: thêm điểm Matching Pool tách biệt để không dùng nhầm điểm hiển thị legacy.
  */
-const QF_RANKING_CACHE_PREFIX = 'qf:rankings:v3:';
+const QF_RANKING_CACHE_PREFIX = 'qf:rankings:v5:';
+
+/** Số project tối đa cùng tính ranking khi cache Round lạnh để không làm cạn connection pool. */
+const PROJECT_QF_SCORE_CONCURRENCY = 8;
 
 /**
  * Số lượng donation tối đa được tải về khi không giới hạn theo thời gian (roundId="all").
@@ -86,6 +96,30 @@ function buildQfRankingCacheKey(projectId: string, normalizedRoundId: string): s
   return `${QF_RANKING_CACHE_PREFIX}${projectId}:${normalizedRoundId}`;
 }
 
+/** Cửa sổ QF đã phân biệt Round lưu bền với cú pháp legacy để không lẫn cache hay tập donation. */
+interface ResolvedQfTimeWindow {
+  timeWindow: { startAt: Date; endAt: Date } | null;
+  cacheNamespace: 'persisted' | 'legacy';
+}
+
+/** Ưu tiên Round lưu bền vì roundId có thể trùng cú pháp tháng nhưng dùng cửa sổ quản trị riêng. */
+async function resolveQfTimeWindow(roundId: string | undefined): Promise<ResolvedQfTimeWindow> {
+  if (roundId && roundId !== 'all') {
+    const round = await findQfRoundById(roundId);
+    if (round) {
+      return {
+        timeWindow: { startAt: round.startAt, endAt: round.endAt },
+        cacheNamespace: 'persisted'
+      };
+    }
+  }
+
+  return {
+    timeWindow: parseRoundIdToTimeWindow(roundId),
+    cacheNamespace: 'legacy'
+  };
+}
+
 /**
  * Hàm kiểm tra tính hợp lệ của response đã cache.
  * Mục đích: chặn việc serve lại data cũ (từ deployment trước fix overflow) có chứa
@@ -114,7 +148,15 @@ interface FullRankingPayload {
   entriesByTrust: FullRankingEntry[];
   scores: QfScores;
   trustFactors: QfTrustFactors;
-  metadata: Pick<QfRankingMetadata, 'projectId' | 'roundId' | 'cachedAt'>;
+  metadata: Pick<
+    QfRankingMetadata,
+    | 'projectId'
+    | 'roundId'
+    | 'cachedAt'
+    | 'personalCapAmount'
+    | 'cappedDonorCount'
+    | 'totalCappedExcessAmount'
+  >;
 }
 
 /** Kiểm tra một giá trị có phải số hữu hạn hay không trước khi nhận từ cache. */
@@ -145,6 +187,7 @@ function isValidCachedRanking(value: unknown): value is FullRankingPayload {
   const metadata = data.metadata;
   const numericScores = scores && [
     scores.projectTrustAdjustedScore,
+    scores.projectMatchingScore,
     scores.originalQfScore,
     scores.totalDonors,
     scores.totalDonationRecords,
@@ -168,7 +211,10 @@ function isValidCachedRanking(value: unknown): value is FullRankingPayload {
     || !Array.isArray(numericScores) || !numericScores.every(isFiniteNumber)
     || !Array.isArray(numericTrustFactors) || !numericTrustFactors.every(isFiniteNumber)
     || typeof metadata.projectId !== 'string' || typeof metadata.roundId !== 'string'
-    || (metadata.cachedAt !== null && typeof metadata.cachedAt !== 'string')) {
+    || (metadata.cachedAt !== null && typeof metadata.cachedAt !== 'string')
+    || (metadata.personalCapAmount !== null && !isFiniteNumber(metadata.personalCapAmount))
+    || !Number.isInteger(metadata.cappedDonorCount) || metadata.cappedDonorCount < 0
+    || !isFiniteNumber(metadata.totalCappedExcessAmount) || metadata.totalCappedExcessAmount < 0) {
     return false;
   }
 
@@ -301,6 +347,10 @@ interface ComputeRankingsIntermediate {
   donorsWithUnknownStatus: number;
   /** Số unique addresses bị bỏ qua vì amount > MAX_SAFE_DONATION_AMOUNT hoặc kết quả không hữu hạn. */
   skippedDonors: number;
+  /** Số donor bị trần cá nhân khi chính sách đang bật. */
+  cappedDonorCount: number;
+  /** Tổng phần donation vượt trần, chỉ dùng minh bạch chứ không thay đổi số tiền thật. */
+  totalCappedExcessAmount: number;
 }
 
 /**
@@ -309,7 +359,8 @@ interface ComputeRankingsIntermediate {
  *
  * Công thức:
  * - trustAdjusted = √(amount × trustScore)
- * - projectTrustAdjustedScore = (Σ trustAdjusted)²
+ * - projectTrustAdjustedScore = (Σ trustAdjusted)² (điểm hiển thị legacy)
+ * - projectMatchingScore = (Σ trustAdjusted)² − Σ(cappedAmount × trustScore)
  * - rawScore = √amount
  * - originalQfScore = (Σ rawScore)²
  *
@@ -327,6 +378,8 @@ export function computeTrustAdjustedRankings(input: ComputeRankingsInput): Compu
   let donorsWithFallback = 0;
   let donorsWithUnknownStatus = 0;
   let skippedDonors = 0;
+  let cappedDonorCount = 0;
+  let totalCappedExcessAmount = 0;
 
   const donorScores: ComputeRankingsIntermediate['donorScores'] = [];
 
@@ -354,8 +407,15 @@ export function computeTrustAdjustedRankings(input: ComputeRankingsInput): Compu
       donorsWithUnknownStatus++;
     }
 
-    const trustAdjusted = Math.sqrt(amount * trustScore);
-    const rawScore = Math.sqrt(amount);
+    const cappedAmount = QF_PERSONAL_CAP_ENABLED
+      ? Math.min(amount, QF_PERSONAL_CAP_AMOUNT)
+      : amount;
+    if (QF_PERSONAL_CAP_ENABLED && amount > QF_PERSONAL_CAP_AMOUNT) {
+      cappedDonorCount++;
+      totalCappedExcessAmount += amount - QF_PERSONAL_CAP_AMOUNT;
+    }
+    const trustAdjusted = Math.sqrt(cappedAmount * trustScore);
+    const rawScore = Math.sqrt(cappedAmount);
 
     // Phòng thêm: nếu kết quả vẫn không hữu hạn (ví dụ trustScore bất thường), bỏ qua và đếm.
     if (!Number.isFinite(trustAdjusted) || !Number.isFinite(rawScore)) {
@@ -383,7 +443,9 @@ export function computeTrustAdjustedRankings(input: ComputeRankingsInput): Compu
     donorsWithTrustScore,
     donorsWithFallback,
     donorsWithUnknownStatus,
-    skippedDonors
+    skippedDonors,
+    cappedDonorCount,
+    totalCappedExcessAmount
   };
 }
 
@@ -437,6 +499,10 @@ function buildFullRankingPayload(
   const sortedByOriginal = [...intermediate.donorScores].sort(compareByOriginalQf);
   const originalRankByAddress = new Map(sortedByOriginal.map((donor, index) => [donor.address, index + 1]));
   const projectTrustAdjustedScore = intermediate.totalTrustAdjustedScore ** 2;
+  // Trừ phần đóng góp trực tiếp để Matching Pool chỉ thưởng hiệu ứng nhiều donor của QF.
+  const totalDirectTrustAdjustedContribution = intermediate.donorScores
+    .reduce((sum, donor) => sum + donor.trustAdjusted ** 2, 0);
+  const projectMatchingScore = Math.max(0, projectTrustAdjustedScore - totalDirectTrustAdjustedContribution);
   const originalQfScore = intermediate.totalRawScore ** 2;
   const averageTrustScore = intermediate.donorScores.length > 0
     ? intermediate.donorScores.reduce((sum, d) => sum + d.trustScore, 0) / intermediate.donorScores.length
@@ -450,6 +516,7 @@ function buildFullRankingPayload(
     )),
     scores: {
       projectTrustAdjustedScore: Math.round(projectTrustAdjustedScore * 1000) / 1000,
+      projectMatchingScore: Math.round(projectMatchingScore * 1000) / 1000,
       originalQfScore: Math.round(originalQfScore * 1000) / 1000,
       totalDonors: intermediate.donorScores.length,
       totalDonationRecords,
@@ -461,7 +528,14 @@ function buildFullRankingPayload(
       donorsWithFallback: intermediate.donorsWithFallback,
       donorsWithUnknownStatus: intermediate.donorsWithUnknownStatus
     },
-    metadata: { projectId, roundId, cachedAt }
+    metadata: {
+      projectId,
+      roundId,
+      cachedAt,
+      personalCapAmount: QF_PERSONAL_CAP_ENABLED ? QF_PERSONAL_CAP_AMOUNT : null,
+      cappedDonorCount: intermediate.cappedDonorCount,
+      totalCappedExcessAmount: intermediate.totalCappedExcessAmount
+    }
   };
 }
 
@@ -521,7 +595,7 @@ function sliceRankingPage(
 /**
  * Entry point chính — lấy Trust-Adjusted QF Rankings cho một project.
  * Logic:
- * 1. Parse roundId → time window
+ * 1. Resolve roundId → time window
  * 2. Check cache
  * 3. Fetch donations + trust scores
  * 4. Compute rankings
@@ -541,8 +615,12 @@ export async function getTrustAdjustedQfRankings(
   } = query;
 
   const normalizedRoundId = normalizeRoundIdForCacheKey(roundId);
-  const timeWindow = parseRoundIdToTimeWindow(roundId);
-  const cacheKey = buildQfRankingCacheKey(projectId, normalizedRoundId);
+  const resolvedTimeWindow = await resolveQfTimeWindow(roundId);
+  const timeWindow = resolvedTimeWindow.timeWindow;
+  const cacheKey = buildQfRankingCacheKey(
+    projectId,
+    `${resolvedTimeWindow.cacheNamespace}:${normalizedRoundId}`
+  );
 
   logger.info('Fetching trust-adjusted QF rankings', {
     projectId,
@@ -603,4 +681,28 @@ export async function getTrustAdjustedQfRankings(
   });
 
   return response;
+}
+
+/** Tính điểm QF Trust cấp dự án theo một Round để engine Matching Pool dùng chung cùng cache ranking. */
+export async function getProjectTrustAdjustedQfScores(
+  projectIds: string[],
+  roundId: string
+): Promise<Map<string, number>> {
+  const normalizedProjectIds = [...new Set(projectIds.map(projectId => projectId.trim()).filter(Boolean))];
+  const rankingResults: Array<readonly [string, number]> = [];
+  for (let index = 0; index < normalizedProjectIds.length; index += PROJECT_QF_SCORE_CONCURRENCY) {
+    // Chờ từng batch để cache lạnh không mở vô hạn query donation và trust-score cùng lúc.
+    const projectBatch = normalizedProjectIds.slice(index, index + PROJECT_QF_SCORE_CONCURRENCY);
+    const batchResults = await Promise.all(projectBatch.map(async projectId => {
+      const ranking = await getTrustAdjustedQfRankings({
+        projectId,
+        roundId,
+        page: 1,
+        limit: 1
+      });
+      return [projectId, ranking.scores.projectMatchingScore] as const;
+    }));
+    rankingResults.push(...batchResults);
+  }
+  return new Map(rankingResults);
 }

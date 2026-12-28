@@ -1,4 +1,6 @@
 import { ethers } from 'ethers';
+import { recoverExecutorDisbursementRequests } from '../services/disbursementExecutorRecovery.service';
+import { reconcileExecutorExpiries } from '../services/disbursementExecutorExpiry.service';
 import { getLogger } from '../config/logger';
 import { runWithWorkerContext } from '../config/requestContext';
 import {
@@ -146,6 +148,12 @@ async function runReconciliationCycleInternal(): Promise<void> {
   if (cycleInFlight) return;
   cycleInFlight = true;
   try {
+    if (process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) {
+      await recoverExecutorDisbursementRequests();
+      await recoverRecordsMissingCommitteeCase();
+      await reconcileExecutorExpiries();
+      return;
+    }
     const config = getReconciliationChainConfig();
     if (!config) return;
     const provider = new ethers.JsonRpcProvider(config.rpcUrl);

@@ -11,8 +11,10 @@ vi.mock('../../utils/mongoTransaction', () => ({ runMongoTransaction: async (wor
 vi.mock('../../repositories/projectRepository', () => ({ findProjectById: mockFindProject, updateProjectIfStatus: mockUpdateIfStatus }));
 vi.mock('../../repositories/projectChallengeRepository', () => ({ createProjectChallengeFromRepository: mockCreateChallenge, findChallengeByProjectRoundAndUser: mockFindChallenge, countProjectChallengesByUserSinceFromRepository: mockQuota }));
 vi.mock('../../repositories/evidencePhotoRegistryRepository', () => ({ createEvidencePhotoRegistryRecordsFromRepository: vi.fn() }));
-vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mockProcessPhotos, cleanupCapturedEvidencePhotos: mockCleanupPhotos }));
+vi.mock('../../services/evidencePhotoCapture.service', () => ({ processCapturedEvidencePhotos: mockProcessPhotos, cleanupCapturedEvidencePhotos: mockCleanupPhotos, releaseCapturedEvidencePhotoReservations: vi.fn() }));
 vi.mock('../../services/projectArbitration.service', () => ({ openArbitrationCase: mockOpenCase }));
+vi.mock('../../services/activeProjectChallenge.service', () => ({ submitActiveProjectChallenge: async () => ({ challengeId: 'active-1', arbitrationId: null, projectStatus: 'ACTIVE', freezeStatus: 'AWAITING_SIGNATURES' }) }));
+vi.mock('../../models/activeProjectChallengeModel', () => ({ ActiveProjectChallengeModel: { countDocuments: () => ({ session: () => ({ exec: async () => 0 }) }) } }));
 vi.mock('../../models/projectArbitrationModel', () => ({ ProjectArbitrationMongoModel: { findOne: mockFindOne } }));
 vi.mock('../../models/auditorStakeGuardModel', () => ({ acquireAuditorOpenCase: mockAcquireCase, initializeAuditorStakeGuard: vi.fn(), releaseAuditorOpenCase: mockReleaseCase }));
 
@@ -35,9 +37,9 @@ describe('project challenge service', () => {
     mockAcquireCase.mockResolvedValue({ auditorUserId: 'auditor-1' });
   });
 
-  it('closes the challenge window after a project is ACTIVE', async () => {
+  it('routes ACTIVE complaints to the separate unanimous freeze workflow', async () => {
     mockFindProject.mockResolvedValue(project('ACTIVE'));
-    await expect(submitProjectChallenge('auditor-1', { projectId: 'project-1', reason: 'Lý do khiếu nại dài và hợp lệ.' })).rejects.toMatchObject({ errorCode: 'CHALLENGE_WINDOW_CLOSED' });
+    await expect(submitProjectChallenge('auditor-1', { projectId: 'project-1', reason: 'Lý do khiếu nại dài và hợp lệ.' })).resolves.toMatchObject({ freezeStatus: 'AWAITING_SIGNATURES', projectStatus: 'ACTIVE' });
     expect(mockCreateChallenge).not.toHaveBeenCalled();
   });
 

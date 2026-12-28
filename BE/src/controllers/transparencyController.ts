@@ -11,6 +11,32 @@ import { countActiveAuditors, findUserById, findUsersByIds } from '../models/aut
 import { findPendingActivationProjectsForPublicFromRepository, findProjectById } from '../repositories/projectRepository';
 import { countProjectChallengesByProjectRoundFromRepository, findProjectChallengesFromRepository } from '../repositories/projectChallengeRepository';
 import { findAuditorFieldReportByProjectIdFromRepository } from '../repositories/auditorFieldReportRepository';
+import { getEmergencyVaultTransparencySnapshot } from '../services/emergencyVaultTransparency.service';
+
+const emergencyVaultQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(50).optional().default(30)
+});
+
+/** Trả snapshot chỉ-đọc của kho ứng khẩn cấp để công chúng tự đối chiếu số dư, drawBlock và transaction hash. */
+export async function handleGetEmergencyVaultTransparency(request: Request, response: Response): Promise<void> {
+  const parsedQuery = emergencyVaultQuerySchema.safeParse(request.query);
+  if (!parsedQuery.success) {
+    response.status(400).json({
+      success: false,
+      message: 'Tham số truy vấn kho ứng khẩn cấp không hợp lệ.',
+      errorCode: 'VALIDATION_ERROR',
+      details: parsedQuery.error.issues.map(issue => ({ field: issue.path.join('.'), message: issue.message }))
+    });
+    return;
+  }
+
+  try {
+    const snapshot = await getEmergencyVaultTransparencySnapshot(parsedQuery.data.limit);
+    sendSuccessResponse(response, 200, 'Lấy dữ liệu công khai của kho ứng khẩn cấp thành công.', snapshot);
+  } catch (error) {
+    sendErrorFromUnknown(response, error, 'Không thể đọc dữ liệu on-chain của kho ứng khẩn cấp.');
+  }
+}
 
 /** Trả danh sách niêm yết công khai mà không cấp quyền nhận quyên góp. */
 export async function handleGetPendingActivationProjects(_request: Request, response: Response): Promise<void> {

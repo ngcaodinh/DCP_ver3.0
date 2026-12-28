@@ -43,6 +43,7 @@ vi.mock('../../middleware/authenticationMiddleware', () => ({
       'test-token-admin-demoted': 'admin',
       'test-token-regulatory': 'regulatory',
       'test-token-organization': 'organizations',
+      'test-token-auditor': 'auditor',
       'test-token-donor': 'donor'
     };
     const userIdByToken: Record<string, string> = {
@@ -67,6 +68,72 @@ vi.mock('../../middleware/rateLimitMiddleware', () => ({
 }));
 
 vi.mock('../../controllers/oracleController', () => oracleControllerMocks);
+
+const qrAnchorControllerMocks = vi.hoisted(() => {
+  const okHandler = (_request: unknown, response: JsonResponse): unknown => (
+    response.status(200).json({ success: true, data: { qrAnchorWindowId: 'c0af126e-c30b-4f7e-8996-6420d5bb6bd8' } })
+  );
+  return {
+    handleIssueQrAnchorWindow: vi.fn(okHandler),
+    handleClaimQrAnchorWindow: vi.fn(okHandler)
+  };
+});
+
+vi.mock('../../controllers/qrAnchorWindowController', () => qrAnchorControllerMocks);
+
+describe('oracleRoutes — QR anchor RBAC', () => {
+  const fieldSessionId = 'b3b97c60-c0ac-43e8-a34b-277e15ec3196';
+  const qrAnchorWindowId = 'c0af126e-c30b-4f7e-8996-6420d5bb6bd8';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('yêu cầu authentication trước khi phát hành hoặc quét QR', async () => {
+    const app = createTestApp();
+
+    const [issueResponse, scanResponse] = await Promise.all([
+      request(app).post(`/api/oracle/qr-anchors/project-1/field-sessions/${fieldSessionId}`).send({ latitude: 21, longitude: 105, radiusMeters: 50 }),
+      request(app).post(`/api/oracle/qr-anchors/${qrAnchorWindowId}/scan`).send({ token: 'a'.repeat(43), latitude: 21, longitude: 105 })
+    ]);
+
+    expect(issueResponse.status).toBe(401);
+    expect(scanResponse.status).toBe(401);
+    expect(qrAnchorControllerMocks.handleIssueQrAnchorWindow).not.toHaveBeenCalled();
+    expect(qrAnchorControllerMocks.handleClaimQrAnchorWindow).not.toHaveBeenCalled();
+  });
+
+  it('chỉ cho organization phát hành QR nhưng cho auditor quét QR', async () => {
+    const app = createTestApp();
+
+    const [organizationIssue, auditorIssue, auditorScan] = await Promise.all([
+      request(app).post(`/api/oracle/qr-anchors/project-1/field-sessions/${fieldSessionId}`).set('Authorization', 'Bearer test-token-organization').send({ latitude: 21, longitude: 105, radiusMeters: 50 }),
+      request(app).post(`/api/oracle/qr-anchors/project-1/field-sessions/${fieldSessionId}`).set('Authorization', 'Bearer test-token-auditor').send({ latitude: 21, longitude: 105, radiusMeters: 50 }),
+      request(app).post(`/api/oracle/qr-anchors/${qrAnchorWindowId}/scan`).set('Authorization', 'Bearer test-token-auditor').send({ token: 'a'.repeat(43), latitude: 21, longitude: 105 })
+    ]);
+
+    expect(organizationIssue.status).toBe(200);
+    expect(auditorIssue.status).toBe(403);
+    expect(auditorScan.status).toBe(200);
+    expect(qrAnchorControllerMocks.handleIssueQrAnchorWindow).toHaveBeenCalledTimes(1);
+    expect(qrAnchorControllerMocks.handleClaimQrAnchorWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['donor', 'test-token-donor'],
+    ['regulatory', 'test-token-regulatory']
+  ])('chặn %s trước controller quét QR', async (_role, token) => {
+    const app = createTestApp();
+
+    const response = await request(app)
+      .post(`/api/oracle/qr-anchors/${qrAnchorWindowId}/scan`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ token: 'a'.repeat(43), latitude: 21, longitude: 105 });
+
+    expect(response.status).toBe(403);
+    expect(qrAnchorControllerMocks.handleClaimQrAnchorWindow).not.toHaveBeenCalled();
+  });
+});
 
 vi.mock('../../routes/sbt-trigger.routes', async () => {
   const expressModule = await import('express');

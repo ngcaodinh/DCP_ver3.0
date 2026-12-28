@@ -180,6 +180,20 @@ async function processNotificationJobInternal(job: Job<NotificationJobData>): Pr
     };
   }
 
+  // Job phục hồi mang hạn mới cho bản ghi cũ chưa lưu expiresAt; luôn chọn hạn sớm hơn nếu có cả hai.
+  const expirationDates = job.data.notificationType === 'CERF_SIGNATURE_REQUIRED'
+    ? [notification.metadata?.expiresAt, job.data.metadata?.expiresAt]
+      .filter((value): value is string => typeof value === 'string').map(value => Date.parse(value)).filter(Number.isFinite)
+    : [];
+  const expiresAt = expirationDates.length ? Math.min(...expirationDates) : NaN;
+  if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+    const deliveryStatus = { ...notification.deliveryStatus };
+    for (const channel of channels) if (deliveryStatus[channel] !== 'SENT') deliveryStatus[channel] = 'SKIPPED';
+    const deliveryState = computeDeliveryState(deliveryStatus, channels);
+    await updateNotificationDeliveryStatus({ notificationId, deliveryStatus, deliveryState, attempts: attemptNumber });
+    return { notificationId, deliveryState, deliveredChannels: [], failedChannels: [] };
+  }
+
   // 2. Fetch user context + unsubscribe token for E2 dispatcher.
   const userContext = await findUserNotificationContext(userId);
   if (!userContext) {
@@ -208,6 +222,10 @@ async function processNotificationJobInternal(job: Job<NotificationJobData>): Pr
   const failedChannels: NotificationChannel[] = [];
 
   for (const channel of channels) {
+    if (job.data.notificationType === 'CERF_SIGNATURE_REQUIRED' && ['SENT', 'SKIPPED'].includes(deliveryStatus[channel])) {
+      if (deliveryStatus[channel] === 'SENT') deliveredChannels.push(channel);
+      continue;
+    }
     const dispatchResult = await dispatchChannel(channel, job.data, {
       userEmail: userContext?.userEmail,
       fcmDeviceToken: userContext?.fcmDeviceToken,
@@ -254,9 +272,9 @@ async function processNotificationJobInternal(job: Job<NotificationJobData>): Pr
   });
 
   // 5. Nếu tất cả channel fail → throw để Bull retry.
-  if (deliveredChannels.length === 0 && failedChannels.length > 0) {
+  if (failedChannels.length > 0 && (deliveredChannels.length === 0 || job.data.notificationType === 'CERF_SIGNATURE_REQUIRED')) {
     throw new Error(
-      `All channels failed for notification ${notificationId}: ${failedChannels.join(', ')}`
+      `${job.data.notificationType === 'CERF_SIGNATURE_REQUIRED' ? 'CERF channels pending retry' : 'All channels failed'} for notification ${notificationId}: ${failedChannels.join(', ')}`
     );
   }
 
@@ -287,6 +305,14 @@ async function scheduleNextAttempt(
   errorMessage: string
 ): Promise<void> {
   const { notificationId, attemptNumber } = job.data;
+  const cerfNotification = job.data.notificationType === 'CERF_SIGNATURE_REQUIRED';
+  const current = cerfNotification ? await findNotificationById(notificationId) : null;
+  /** Giữ các kênh đã gửi thành công khi CERF retry hoặc chuyển DLQ, không reset để gửi lại email. */
+  const retryStatus = (pending: boolean): NotificationDeliveryStatusMap => {
+    const status: NotificationDeliveryStatusMap = { IN_APP: 'PENDING', EMAIL: 'PENDING', PUSH: 'PENDING', SMS: 'PENDING', ...current?.deliveryStatus };
+    for (const channel of job.data.channels) if (!['SENT', 'SKIPPED'].includes(status[channel])) status[channel] = pending ? 'PENDING' : 'FAILED';
+    return status;
+  };
 
   if (attemptNumber >= NOTIFICATION_MAX_ATTEMPTS) {
     // Đã hết retry → move to DLQ.
@@ -308,11 +334,11 @@ async function scheduleNextAttempt(
 
     await updateNotificationDeliveryStatus({
       notificationId,
-      deliveryStatus: job.data.channels.reduce<NotificationDeliveryStatusMap>(
+      deliveryStatus: cerfNotification ? retryStatus(false) : job.data.channels.reduce<NotificationDeliveryStatusMap>(
         (acc, ch) => ({ ...acc, [ch]: 'FAILED' }),
         { IN_APP: 'FAILED', EMAIL: 'FAILED', PUSH: 'FAILED', SMS: 'FAILED' }
       ),
-      deliveryState: 'FAILED',
+      deliveryState: cerfNotification ? computeDeliveryState(retryStatus(false), job.data.channels) : 'FAILED',
       attempts: attemptNumber,
       lastError: errorMessage
     });
@@ -340,7 +366,7 @@ async function scheduleNextAttempt(
     // Update DB attempt count.
     await updateNotificationDeliveryStatus({
       notificationId,
-      deliveryStatus: job.data.channels.reduce<NotificationDeliveryStatusMap>(
+      deliveryStatus: cerfNotification ? retryStatus(true) : job.data.channels.reduce<NotificationDeliveryStatusMap>(
         (acc, ch) => ({ ...acc, [ch]: 'PENDING' }),
         { IN_APP: 'PENDING', EMAIL: 'PENDING', PUSH: 'PENDING', SMS: 'PENDING' }
       ),

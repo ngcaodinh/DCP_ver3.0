@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { id } from 'ethers';
 import { getLogger } from '../config/logger';
 import { sanitizeProviderError } from '../utils/sanitizeProviderError';
 
@@ -73,6 +74,70 @@ export type GetPayosTransferStatusByReferenceIdResult = {
   errorMessage: string | null;
   rawPayload: unknown;
 };
+
+/** Đối chiếu toàn bộ tuple CERF cho mọi trạng thái ngân hàng, không tin riêng nhãn SUCCESS/FAILED. */
+export function inspectPayosEmergencyTransfer(payload: unknown, expected: Pick<CreatePayosTransferInput, 'requestId' | 'amountVnd' | 'bankCode' | 'bankAccountNumber'>): { transferStatus: 'PROCESSING' | 'SUCCESS' | 'FAILED'; providerTransactionId: string } {
+  const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+  if (String(body.code) !== '00') throw new Error('PayOS chưa trả kết quả đối soát thành công.');
+  const records = getPayosPayoutRecords(body.data);
+  const data = body.data && typeof body.data === 'object' ? body.data as Record<string, unknown> : {};
+  const pagination = data.pagination && typeof data.pagination === 'object' ? data.pagination as Record<string, unknown> : {};
+  if (pagination.hasMore === true || (pagination.total !== undefined && (!Number.isSafeInteger(Number(pagination.total)) || Number(pagination.total) < 0 || Number(pagination.total) > records.length))) {
+    throw new Error('PayOS chưa trả đủ các lệnh chi để loại trừ chi trùng.');
+  }
+  const matching = records.filter(record => String(record.referenceId || '') === expected.requestId);
+  if (matching.length !== 1) throw new Error('PayOS CERF không có đúng một payout khớp reference.');
+  const payout = matching[0];
+  const transactions = normalizePayosTransferTransactionList(payout.transactions);
+  if (transactions.length !== 1) throw new Error('PayOS CERF phải có đúng một giao dịch người nhận.');
+  const transaction = getPrimaryPayosTransferTransaction(payout);
+  // Duyệt lệnh không chứng minh đã chuyển tiền; trạng thái phải thuộc chính giao dịch người nhận.
+  const status = transaction?.state ?? transaction?.status;
+  if (typeof status !== 'string' || !status.trim()) throw new Error('PayOS CERF thiếu trạng thái giao dịch người nhận để đối soát.');
+  const amount = Number(transaction?.amount ?? payout.amount);
+  const bankCode = String(transaction?.toBin ?? payout.toBin ?? '');
+  const accountNumber = String(transaction?.toAccountNumber ?? payout.toAccountNumber ?? '');
+  const transactionId = String(transaction?.transactionId || transaction?.bankReferenceNumber || transaction?.id || '').trim();
+  if (String(transaction?.referenceId || '') !== expected.requestId || !Number.isSafeInteger(amount) || amount !== expected.amountVnd || bankCode !== expected.bankCode || accountNumber !== expected.bankAccountNumber || !transactionId) {
+    throw new Error('PayOS CERF chưa có bằng chứng khớp số tiền và tài khoản nhận.');
+  }
+  return { transferStatus: mapPayosTransferStatus(status), providerTransactionId: transactionId };
+}
+
+/** Chỉ trả mã giao dịch cho bước chốt sổ sau khi tuple đã khớp và ngân hàng báo thành công. */
+export function verifyPayosEmergencyTransfer(payload: unknown, expected: Pick<CreatePayosTransferInput, 'requestId' | 'amountVnd' | 'bankCode' | 'bankAccountNumber'>): string {
+  const result = inspectPayosEmergencyTransfer(payload, expected);
+  if (result.transferStatus !== 'SUCCESS') throw new Error('PayOS CERF chưa có bằng chứng thành công khớp số tiền và tài khoản nhận.');
+  return result.providerTransactionId;
+}
+
+/** Đọc số dư đúng tài khoản chung đã cấu hình; không dùng số dư một tài khoản chi khác để báo khớp G4. */
+export async function getPayosPayoutAccountBalance(): Promise<{ balanceVnd: string; currency: 'VND'; observedAt: Date; treasuryAccountHash: string }> {
+  const treasuryAccount = process.env.PAYOS_TREASURY_ACCOUNT_NUMBER?.trim();
+  if (!treasuryAccount) throw new Error('Chưa cấu hình tài khoản ngân hàng chung để đối soát.');
+  const { clientId, apiKey } = getPayosTransferApiCredentials();
+  const balanceUrl = new URL('/v1/payouts-account/balance', getPayosTransferEndpointUrl());
+  if (balanceUrl.protocol !== 'https:' || balanceUrl.username || balanceUrl.password) throw new Error('Endpoint số dư PayOS không hợp lệ.');
+  const configuredTimeout = Number(process.env.PAYOS_TRANSFER_TIMEOUT_MS || 30000);
+  if (!Number.isSafeInteger(configuredTimeout) || configuredTimeout < 1 || configuredTimeout > 120000) throw new Error('Thời gian chờ PayOS không hợp lệ.');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), configuredTimeout);
+  try {
+    const response = await fetch(balanceUrl.toString(), {
+      method: 'GET', headers: { 'x-client-id': clientId, 'x-api-key': apiKey }, signal: controller.signal
+    });
+    if (!response.ok) throw new Error(`Không đọc được số dư PayOS (HTTP ${response.status}).`);
+    const payload: unknown = await response.json();
+    const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+    const data = body.data && typeof body.data === 'object' ? body.data as Record<string, unknown> : {};
+    if (String(body.code) !== '00' || data.currency !== 'VND' || typeof data.balance !== 'string' || !/^\d{1,78}$/.test(data.balance)
+      || BigInt(data.balance) >= 2n ** 256n || data.accountNumber !== treasuryAccount
+      || process.env.PAYOS_TREASURY_ACCOUNT_NUMBER?.trim() !== treasuryAccount) {
+      throw new Error('PayOS trả số dư không hợp lệ để đối soát VNĐ.');
+    }
+    return { balanceVnd: BigInt(data.balance).toString(), currency: 'VND', observedAt: new Date(), treasuryAccountHash: id(treasuryAccount) };
+  } finally { clearTimeout(timeout); }
+}
 
 /** Hàm lọc thông tin nhạy cảm khỏi payload log. Mục đích: hỗ trợ debug PayOS mà không lộ số tài khoản hoặc tên thụ hưởng đầy đủ. */
 function maskPayosSensitivePayload(value: unknown): unknown {
@@ -392,7 +457,7 @@ export async function createPayosPaymentLink(input: CreatePaymentLinkInput): Pro
  * Hàm lấy trạng thái link thanh toán trực tiếp từ PayOS theo orderCode.
  * Mục đích: đối soát an toàn khi webhook bị trễ hoặc không thể gọi tới môi trường cục bộ.
  */
-export async function getPayosPaymentLinkStatus(orderCode: string): Promise<PayosPaymentLinkStatus> {
+export async function getPayosPaymentLinkStatus(orderCode: string, signal?: AbortSignal): Promise<PayosPaymentLinkStatus> {
   const clientId = process.env.PAYOS_CLIENT_ID;
   const apiKey = process.env.PAYOS_API_KEY;
 
@@ -403,6 +468,7 @@ export async function getPayosPaymentLinkStatus(orderCode: string): Promise<Payo
   const validatedOrderCode = getValidatedPayosOrderCode(orderCode);
   const response = await fetch(`https://api-merchant.payos.vn/v2/payment-requests/${validatedOrderCode}`, {
     method: 'GET',
+    ...(signal ? { signal } : {}),
     headers: {
       'x-client-id': clientId,
       'x-api-key': apiKey
@@ -774,8 +840,16 @@ export async function getPayosTransferStatusByReferenceId(
       ? (normalizedPayload.data as Record<string, unknown>)
       : {};
     const payoutRecords = getPayosPayoutRecords(normalizedPayload.data);
+    if (String(normalizedPayload.code) !== '00') throw new Error('PayOS query transfer chưa trả kết quả hợp lệ; không thể kết luận chưa có payout.');
+    const pagination = normalizedData.pagination && typeof normalizedData.pagination === 'object' ? normalizedData.pagination as Record<string, unknown> : {};
+    if (pagination.hasMore === true || (pagination.total !== undefined && (!Number.isSafeInteger(Number(pagination.total)) || Number(pagination.total) < 0 || Number(pagination.total) > payoutRecords.length))) {
+      throw new Error('PayOS query transfer chưa trả đủ danh sách payout; không thể kết luận trạng thái chi tiền.');
+    }
 
     if (payoutRecords.length === 0) {
+      const emptyList = Array.isArray(normalizedPayload.data) && normalizedPayload.data.length === 0;
+      const emptyPayouts = Array.isArray(normalizedData.payouts) && normalizedData.payouts.length === 0;
+      if (!emptyList && !emptyPayouts) throw new Error('PayOS query transfer sai cấu trúc danh sách; không thể kết luận chưa có payout.');
       return {
         found: false,
         transferId: null,

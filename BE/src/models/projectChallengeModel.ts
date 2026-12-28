@@ -49,7 +49,7 @@ export interface ProjectChallengeRecord {
 export type ProjectChallengeReference = Pick<ProjectChallengeRecord, 'challengeId' | 'projectId' | 'round'>;
 
 const gpsSchema = new Schema({ latitude: { type: Number, required: true, min: -90, max: 90 }, longitude: { type: Number, required: true, min: -180, max: 180 } }, { _id: false });
-const evidencePhotoSchema = new Schema<ProjectChallengeEvidencePhoto>({
+export const projectChallengeEvidencePhotoSchema = new Schema<ProjectChallengeEvidencePhoto>({
   cid: { type: String, required: true }, contentSha256: { type: String, required: true }, fileName: { type: String, required: true }, mimeType: { type: String, enum: ['image/jpeg'], required: true },
   gps: { type: gpsSchema, default: null }, accuracyMeters: { type: Number, default: null, min: 0 }, positioningSource: { type: String, enum: ['GNSS', 'FUSED_UNKNOWN', 'NETWORK_INFERRED', 'NONE'], default: 'FUSED_UNKNOWN' },
   fieldSessionId: { type: String, default: null }, fieldSessionReservationId: { type: String, default: null }, qrAnchorWindowId: { type: String, default: null }, constraintBundle: { type: [evidenceConstraintSchema], default: [] }, sensorWindow: { type: [evidenceSensorWindowFixSchema], default: [] },
@@ -61,7 +61,7 @@ const evidencePhotoSchema = new Schema<ProjectChallengeEvidencePhoto>({
 const projectChallengeSchema = new Schema<ProjectChallengeRecord>({
   challengeId: { type: String, required: true, unique: true }, projectId: { type: String, required: true }, round: { type: Number, required: true, min: 1 },
   challengerUserId: { type: String, required: true }, challengerRoleAtSubmit: { type: String, required: true }, reason: { type: String, required: true },
-  evidencePhotos: { type: [evidencePhotoSchema], default: [] }, submittedAt: { type: Date, required: true }, createdAt: { type: Date, required: true }, updatedAt: { type: Date, required: true }
+  evidencePhotos: { type: [projectChallengeEvidencePhotoSchema], default: [] }, submittedAt: { type: Date, required: true }, createdAt: { type: Date, required: true }, updatedAt: { type: Date, required: true }
 }, { collection: 'project_challenges', strict: 'throw' });
 
 projectChallengeSchema.index({ projectId: 1, round: 1, challengerUserId: 1 }, { unique: true });
@@ -138,8 +138,8 @@ export async function countProjectChallengesByProjectRound(projectIds: string[])
 }
 
 /** Đếm khiếu nại của một auditor từ đầu ngày UTC để áp dụng hạn mức nghiệp vụ hằng ngày. */
-export async function countProjectChallengesByUserSince(userId: string, from: Date): Promise<number> {
-  return ProjectChallengeMongoModel.countDocuments({ challengerUserId: userId, submittedAt: { $gte: from } }).exec();
+export async function countProjectChallengesByUserSince(userId: string, from: Date, session?: ClientSession): Promise<number> {
+  return ProjectChallengeMongoModel.countDocuments({ challengerUserId: userId, submittedAt: { $gte: from } }).session(session || null).exec();
 }
 
 /** Liệt kê khiếu nại của chính auditor kèm ảnh minh chứng, dùng index { challengerUserId, submittedAt }. */

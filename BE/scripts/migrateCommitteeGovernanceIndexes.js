@@ -25,20 +25,27 @@ function getRequiredEnvironmentVariable(name) {
   return value;
 }
 
-/** Tạo và xác minh từng index idempotent để TTL, retry queue và public read model có hiệu lực trước rollout. */
+/** Tạo index toàn collection và kiểm TTL; giữ document khóa để fencing token không bị reset. */
 async function ensureIndex(specification) {
   const collection = mongoose.connection.collection(specification.collection);
   await collection.createIndex(specification.key, specification.options);
   const indexName = getDefaultIndexName(specification.key);
-  const index = (await collection.indexes()).find(candidate => candidate.name === indexName);
+  const indexes = await collection.indexes();
+  const index = indexes.find(candidate => candidate.name === indexName);
   if (!index || JSON.stringify(index.key) !== JSON.stringify(specification.key)) {
     throw new Error(`Không thể xác minh index ${indexName} trên ${specification.collection}.`);
   }
   if (specification.options.unique === true && index.unique !== true) {
     throw new Error(`Unique index ${indexName} không đúng cấu hình.`);
   }
-  if (specification.options.expireAfterSeconds !== undefined && index.expireAfterSeconds !== specification.options.expireAfterSeconds) {
+  if (index.sparse || index.partialFilterExpression) {
+    throw new Error(`Index ${indexName} phải áp dụng toàn collection.`);
+  }
+  if (index.expireAfterSeconds !== specification.options.expireAfterSeconds) {
     throw new Error(`TTL index ${indexName} có expireAfterSeconds không đúng.`);
+  }
+  if (specification.collection === 'technical_signer_execution_locks' && indexes.some(candidate => candidate.expireAfterSeconds !== undefined)) {
+    throw new Error('Không được đặt TTL trên technical_signer_execution_locks vì phải giữ fencing token.');
   }
   return { collection: specification.collection, index: index.name, key: index.key };
 }

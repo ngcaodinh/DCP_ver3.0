@@ -1,3 +1,4 @@
+import { commitEvidencePhotoReservations } from './evidencePhotoReservation.service';
 import { createAuditorFieldReportFromRepository, findAuditorFieldReportByProjectIdFromRepository } from '../repositories/auditorFieldReportRepository';
 import { createEvidencePhotoRegistryRecordsFromRepository } from '../repositories/evidencePhotoRegistryRepository';
 import { findProjectById } from '../repositories/projectRepository';
@@ -45,6 +46,7 @@ export async function submitAuditorFieldReport(auditorUserId: string, payload: {
         photos: reportPhotos,
         submittedAt: serverReceivedAt
       }, session);
+      await commitEvidencePhotoReservations(evidencePhotos, auditorUserId, session);
       await createEvidencePhotoRegistryRecordsFromRepository(evidencePhotos.map(photo => ({
         contentSha256: photo.contentSha256,
         cid: photo.cid,
@@ -54,7 +56,7 @@ export async function submitAuditorFieldReport(auditorUserId: string, payload: {
         createdAt: serverReceivedAt
       })), session);
       return { reportId: report.reportId };
-    });
+    }, true);
     void enqueueEvidencePostHocLocalization({ photos: evidencePhotos, module: 'AUDITOR_FIELD_REPORT', refId: result.reportId, projectId: project.projectId });
     return result;
   } catch (error) {

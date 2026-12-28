@@ -24,7 +24,8 @@ function supportsMongoTransactions(): boolean {
  * production chỉ thực hiện mutation sau khi kết nối đã được bootstrap.
  */
 export async function runMongoTransaction<T>(
-  work: (session?: ClientSession) => Promise<T>
+  work: (session?: ClientSession) => Promise<T>,
+  requireAtomic = false
 ): Promise<T> {
   if (mongoose.connection.readyState !== 1) {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') return work();
@@ -32,6 +33,7 @@ export async function runMongoTransaction<T>(
   }
 
   if (!supportsMongoTransactions()) {
+    if (requireAtomic) throw new Error('Luồng giải ngân theo đợt yêu cầu MongoDB replica set hoặc mongos để bảo đảm transaction.');
     // Mongo standalone không hỗ trợ session transaction; các repository đã nhận session tùy chọn để giữ local dev hoạt động.
     if (!standaloneFallbackWarningLogged) {
       logger.warn('MongoDB không hỗ trợ transaction đa document; đang dùng mutation tuần tự. Production nên chạy replica set hoặc mongos.');

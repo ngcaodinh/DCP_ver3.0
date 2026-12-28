@@ -6,6 +6,12 @@ export type DisbursementCreationIntentStatus = 'PREPARED' | 'BROADCAST' | 'CONFI
 
 /** Dữ liệu off-chain phải được giữ bền vững trước transaction vì event contract không chứa thông tin ngân hàng/mục đích. */
 export interface DisbursementCreationIntentPayload {
+  chainId?: number;
+  executorAddress?: string;
+  batchIndex?: number;
+  fieldVerificationId?: string | null;
+  priorityMilestoneReadiness?: number;
+  budgetEvidenceCid?: string | null;
   projectId: string;
   onChainProjectId: number;
   organizationId: string;
@@ -51,17 +57,18 @@ const disbursementCreationIntentSchema = new Schema<DisbursementCreationIntent>(
 
 disbursementCreationIntentSchema.index({ status: 1, updatedAt: 1 });
 disbursementCreationIntentSchema.index({ 'payload.evidenceCid': 1, createdAt: -1 });
+disbursementCreationIntentSchema.index({ 'payload.evidencePhotos.fieldSessionReservationId': 1 }, { sparse: true });
 
 export const DisbursementCreationIntentMongoModel = mongoose.models?.DisbursementCreationIntent
   || mongoose.model<DisbursementCreationIntent>('DisbursementCreationIntent', disbursementCreationIntentSchema);
 
 /** Lưu intent trước side effect chain để reconciler luôn có đủ dữ liệu dựng lại record. */
-export async function createDisbursementCreationIntent(payload: DisbursementCreationIntentPayload): Promise<DisbursementCreationIntent> {
-  const created = await DisbursementCreationIntentMongoModel.create({
+export async function createDisbursementCreationIntent(payload: DisbursementCreationIntentPayload, session?: ClientSession): Promise<DisbursementCreationIntent> {
+  const created = await DisbursementCreationIntentMongoModel.create([{
     intentId: crypto.randomUUID(), status: 'PREPARED', payload,
     transactionHash: null, onChainRequestId: null, confirmedAt: null, materializedAt: null, lastError: null
-  });
-  return created.toObject() as DisbursementCreationIntent;
+  }], session ? { session } : undefined);
+  return created[0].toObject() as DisbursementCreationIntent;
 }
 
 /** Ghi hash ngay khi RPC trả về để restart chỉ reconcile receipt, tuyệt đối không broadcast lại. */

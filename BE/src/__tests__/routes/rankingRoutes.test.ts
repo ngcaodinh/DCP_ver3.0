@@ -16,7 +16,7 @@ vi.mock('../../middleware/authenticationMiddleware', () => ({
 }));
 
 vi.mock('../../middleware/roleAuthorizationMiddleware', () => ({
-  createRoleAuthorizationMiddleware: () => (_requestObject: express.Request, _responseObject: express.Response, nextFunction: express.NextFunction) => {
+  createFreshRoleAuthorizationMiddleware: () => (_requestObject: express.Request, _responseObject: express.Response, nextFunction: express.NextFunction) => {
     nextFunction();
   }
 }));

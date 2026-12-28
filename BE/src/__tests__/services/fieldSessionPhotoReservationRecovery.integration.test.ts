@@ -37,6 +37,7 @@ describe('field-session photo reservation recovery', () => {
     await createSession();
     await reserveSessionPhotos('session-1', 'auditor-1', 2, 'retry-me');
     await reserveSessionPhotos('session-1', 'auditor-1', 1, 'committed-photo');
+    await FieldSessionMongoModel.updateOne({ fieldSessionId: 'session-1' }, { $set: { 'photoReservations.1.reservedAt': new Date(0) } });
     await markFieldSessionPhotoReservationForRelease('session-1', 'auditor-1', 2, 'retry-me');
     await mongoose.connection.collection('project_challenges').insertOne({
       challengeId: 'challenge-1',
@@ -49,13 +50,14 @@ describe('field-session photo reservation recovery', () => {
     const session = await FieldSessionMongoModel.findOne({ fieldSessionId: 'session-1' }).lean().exec();
     expect(session).toMatchObject({ submittedPhotoCount: 1, photoReservations: [
       { reservationId: 'retry-me', photoCount: 2, status: 'RELEASED' },
-      { reservationId: 'committed-photo', photoCount: 1, status: 'HELD' }
+      { reservationId: 'committed-photo', photoCount: 1, status: 'COMMITTED' }
     ] });
   });
 
   it('releases an uncommitted HELD reservation when the original release-intent write failed', async () => {
     await createSession();
     await reserveSessionPhotos('session-1', 'auditor-1', 2, 'mark-write-failed');
+    await FieldSessionMongoModel.updateOne({ fieldSessionId: 'session-1' }, { $set: { 'photoReservations.0.reservedAt': new Date(0) } });
 
     await expect(reconcilePendingSessionPhotoReleases()).resolves.toBe(1);
 

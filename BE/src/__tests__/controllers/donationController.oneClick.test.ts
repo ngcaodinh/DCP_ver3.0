@@ -6,7 +6,8 @@ import { ApplicationError } from '../../utils/applicationError';
 const mocks = vi.hoisted(() => ({
   getLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() })),
   executeOneClickDonation: vi.fn(),
-  recordDonationFromTransactionHash: vi.fn()
+  recordDonationFromTransactionHash: vi.fn(),
+  enqueueDonationRecordJob: vi.fn()
 }));
 
 vi.mock('../../config/logger', () => ({ getLogger: mocks.getLogger }));
@@ -20,6 +21,7 @@ vi.mock('../../services/donationService', () => ({
   syncDonationEventsFromBlockchain: vi.fn()
 }));
 vi.mock('../../services/liveFeedService', () => ({ getPublicLiveFeedTransactionList: vi.fn() }));
+vi.mock('../../queues/donationRecordQueue', () => ({ enqueueDonationRecordJob: mocks.enqueueDonationRecordJob }));
 
 import { handleOneClickDonation } from '../../controllers/donationController';
 
@@ -50,6 +52,7 @@ describe('handleOneClickDonation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.recordDonationFromTransactionHash.mockResolvedValue({ transactionHash: '0xtransactionhash' });
+    mocks.enqueueDonationRecordJob.mockResolvedValue({ enqueued: true, jobId: 'queued-donation-1' });
   });
 
   it('trả 401 kèm correlation ID khi request chưa được xác thực', async () => {
@@ -84,12 +87,12 @@ describe('handleOneClickDonation', () => {
       correlationId: 'request-one-click-001',
       data: expect.objectContaining({ transactionHash: '0xtransactionhash', isAnonymous: false })
     }));
-    expect(mocks.recordDonationFromTransactionHash).toHaveBeenCalledWith(
-      'user-001',
-      '1787243072147450589',
-      '0xtransactionhash',
-      false
-    );
+    expect(mocks.enqueueDonationRecordJob).toHaveBeenCalledWith({
+      authenticatedUserId: 'user-001',
+      projectId: '1787243072147450589',
+      transactionHash: '0xtransactionhash',
+      isAnonymous: false
+    });
   });
 
   it('giữ nguyên DECRYPTION_ERROR thay vì trả lỗi 500 chung chung', async () => {

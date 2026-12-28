@@ -4,15 +4,16 @@
  *
  * Luồng mới:
  * 1. FE build unsigned UserOp → call /api/guest/deposit/sponsor
- * 2. BE: mint tokens → sponsor via Paymaster → attach paymasterAndData
+ * 2. BE: sponsor via Paymaster → attach paymasterAndData; chưa mint khi chưa có tiền
  * 3. BE trả về userOpHash + paymasterAndData
  * 4. FE: sign userOpHash với owner key → redirect sang PayOS
  * 5. PayOS webhook → BE submit signed UserOp to Bundler → donate() executes
  */
 import { Request, Response } from 'express';
 import crypto from 'crypto';
-import { createGuestDeposit, findGuestDepositByOrderCodeRepo, updateGuestDepositStatus } from '../repositories/guestDepositRepository';
+import { claimGuestDepositPayment, createGuestDeposit, findGuestDepositByOrderCodeRepo, updateGuestDepositStatus } from '../repositories/guestDepositRepository';
 import { createPayosPaymentLink, verifyPayosWebhookChecksum } from '../services/payosService';
+import { retainTreasuryPaymentEvidence } from '../services/treasuryPaymentEvidence.service';
 import { mintAndAutoDonate, type SignedUserOp } from '../services/guestDepositService';
 import { GuestSessionRequest } from '../middleware/guestAuthMiddleware';
 import { getLogger } from '../config/logger';
@@ -466,8 +467,8 @@ export async function handleCreateGuestDeposit(
  * POST /api/guest/deposit/webhook
  *
  * Quy trình:
- * 1. Verify checksum
- * 2. Kiểm tra payment thành công
+ * 1. Xác minh checksum của phần dữ liệu quyết định thanh toán.
+ * 2. Kiểm số tiền, mã đơn, loại tiền và tài khoản nhận đã ký trước xác nhận thành công.
  * 3. Submit signed UserOp lên Bundler → donate() executes
  */
 export async function handleGuestDepositWebhook(
@@ -516,16 +517,6 @@ export async function handleGuestDepositWebhook(
       return;
     }
 
-    // Idempotency: nếu không phải PENDING_PAYMENT, bỏ qua
-    if (guestDeposit.status !== 'PENDING_PAYMENT') {
-      logger.info('Webhook đã được xử lý trước đó, bỏ qua.', {
-        orderCode,
-        finalStatus: guestDeposit.status
-      });
-      response.status(200).json({ message: 'Webhook đã được xử lý.' });
-      return;
-    }
-
     // Verify checksum
     const webhookData = (rawPayload as { data?: Record<string, unknown> }).data || rawPayload;
     const isValidChecksum = verifyPayosWebhookChecksum(
@@ -540,41 +531,38 @@ export async function handleGuestDepositWebhook(
     }
 
     // Kiểm tra thanh toán thành công
-    const webhookCode = String(
-      (rawPayload as { code?: string | number }).code
-      || (webhookData as { code?: string | number }).code
-      || ''
-    ).trim();
-    const webhookStatus = String(
-      (rawPayload as { status?: string }).status
-      || (webhookData as { status?: string }).status
-      || ''
-    ).trim().toUpperCase();
+    const webhookCode = String((webhookData as { code?: string | number }).code ?? '').trim();
+    const webhookStatus = String((webhookData as { status?: string }).status ?? '').trim().toUpperCase();
 
-    const isPaymentSuccess =
-      (webhookCode === '00') ||
+    const isPaymentSuccess = webhookCode ? webhookCode === '00' : (
       webhookStatus === 'PAID' ||
       webhookStatus === 'SUCCESS' ||
-      webhookStatus === 'COMPLETED';
+      webhookStatus === 'COMPLETED');
+
+    const signedData = webhookData as Record<string, unknown>;
+    const treasuryAccount = process.env.PAYOS_TREASURY_ACCOUNT_NUMBER?.trim();
+    if (String(signedData.orderCode ?? '').trim() !== orderCode || (isPaymentSuccess && (
+      typeof signedData.amount !== 'number' || !Number.isSafeInteger(signedData.amount) || signedData.amount <= 0
+      || signedData.amount !== guestDeposit.amountVnd || guestDeposit.amount !== guestDeposit.amountVnd
+      || signedData.currency !== 'VND' || !String(signedData.reference || '').trim()
+      || (treasuryAccount && signedData.accountNumber !== treasuryAccount)))) {
+      response.status(409).json({ message: 'Chứng từ PayOS không khớp khoản nạp.' }); return;
+    }
+    if (isPaymentSuccess) await retainTreasuryPaymentEvidence({ flow: 'GUEST_DEPOSIT', sourceId: guestDeposit.id,
+      orderCode, amountVnd: guestDeposit.amountVnd, data: signedData, signature: normalizedChecksum });
+    // Retry hợp lệ vẫn bổ sung được chứng từ lịch sử, nhưng không khởi chạy lại mint/donation.
+    if (guestDeposit.status !== 'PENDING_PAYMENT') { response.status(200).json({ message: 'Webhook đã được xử lý.' }); return; }
 
     if (!isPaymentSuccess) {
-      await updateGuestDepositStatus(orderCode, {
-        status: 'FAILED',
-        errorMessage: 'Thanh toán thất bại từ PayOS.',
-        webhookProcessedAt: new Date(),
-        updatedAt: new Date()
-      });
+      await claimGuestDepositPayment(guestDeposit, 'FAILED', null);
       logger.info('Guest deposit thanh toán thất bại.', { orderCode });
       response.status(200).json({ message: 'Thanh toán thất bại.' });
       return;
     }
 
-    // Cập nhật PAYMENT_CONFIRMED
-    await updateGuestDepositStatus(orderCode, {
-      status: 'PAYMENT_CONFIRMED',
-      webhookProcessedAt: new Date(),
-      updatedAt: new Date()
-    });
+    // Chỉ callback thắng CAS được khởi chạy donation; retry vẫn đã giữ chứng từ ở bước trên.
+    const confirmedDeposit = await claimGuestDepositPayment(guestDeposit, 'PAYMENT_CONFIRMED', String(signedData.reference));
+    if (!confirmedDeposit) { response.status(200).json({ message: 'Webhook đã được xử lý.' }); return; }
     logger.info('Guest deposit thanh toán xác nhận, bắt đầu submit donation.', {
       orderCode
     });
@@ -584,23 +572,22 @@ export async function handleGuestDepositWebhook(
       try {
         // Nếu đã có signed UserOp (từ sponsor endpoint), submit lên Bundler
         // Nếu không có (legacy flow), gọi mintAndAutoDonate
-        if (guestDeposit.userOpHash) {
-          // Legacy: đã mint trong sponsor endpoint, chỉ cần submit to Bundler
-          // Trong luồng mới, signed UserOp được gửi qua endpoint riêng
+        if (confirmedDeposit.userOpHash) {
+          // Signed UserOp được gửi qua endpoint riêng sau khi tiền đã được xác nhận.
           logger.info('Payment confirmed, donation flow pending user signed UserOp submission.', {
             orderCode,
-            userOpHash: guestDeposit.userOpHash
+            userOpHash: confirmedDeposit.userOpHash
           });
         } else {
           // Fallback: gọi mintAndAutoDonate cho legacy flow
           await mintAndAutoDonate({
-            sessionId: guestDeposit.guestSessionId,
-            walletAddress: guestDeposit.walletAddress,
-            amount: guestDeposit.amount,
-            projectId: guestDeposit.projectId,
+            sessionId: confirmedDeposit.guestSessionId,
+            walletAddress: confirmedDeposit.walletAddress,
+            amount: confirmedDeposit.amount,
+            projectId: confirmedDeposit.projectId,
             orderCode,
             signedUserOp: {
-              sender: guestDeposit.walletAddress,
+              sender: confirmedDeposit.walletAddress,
               nonce: '0',
               initCode: '0x',
               callData: '0x'

@@ -38,7 +38,7 @@ export type ProjectRecord = {
   activationLastAttemptAt?: Date | null;
   activationLastError?: string | null;
   listingRound?: number;
-  closureState?: 'NOT_REQUIRED' | 'PENDING' | 'SYNCED' | 'FAILED';
+  closureState?: 'NOT_REQUIRED' | 'PENDING' | 'AWAITING_COMMITTEE' | 'SYNCED' | 'FAILED';
   closureClaimedAt?: Date | null;
   closureAttemptCount?: number;
   closureNextAttemptAt?: Date | null;
@@ -100,7 +100,7 @@ const projectSchema = new Schema<ProjectRecord>({
   activationLastAttemptAt: { type: Date, default: null },
   activationLastError: { type: String, default: null },
   listingRound: { type: Number, default: 0 },
-  closureState: { type: String, enum: ['NOT_REQUIRED', 'PENDING', 'SYNCED', 'FAILED'], default: 'NOT_REQUIRED' },
+  closureState: { type: String, enum: ['NOT_REQUIRED', 'PENDING', 'AWAITING_COMMITTEE', 'SYNCED', 'FAILED'], default: 'NOT_REQUIRED' },
   closureClaimedAt: { type: Date, default: null },
   closureAttemptCount: { type: Number, default: 0 },
   closureNextAttemptAt: { type: Date, default: null },

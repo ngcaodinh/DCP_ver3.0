@@ -4,7 +4,8 @@ import {
   getUnreadCount,
   getUserPreferences,
   markNotificationAsRead,
-  updateUserPreferences
+  updateUserPreferences,
+  createUserNotification
 } from '../../services/notificationService';
 
 const mocks = vi.hoisted(() => ({
@@ -46,7 +47,9 @@ vi.mock('../../models/notificationPreferenceModel', () => ({
 
 vi.mock('../../queues/notificationQueue', () => ({
   enqueueNotification: vi.fn(),
+  NOTIFICATION_MAX_ATTEMPTS: 3,
   NOTIFICATION_ALLOWLIST: {
+    CERF_SIGNATURE_REQUIRED: ['IN_APP', 'EMAIL'],
     DONATION_RECEIVED: ['IN_APP'],
     DISBURSEMENT_SIGNED: ['IN_APP', 'EMAIL'],
     LARGE_DONATION: ['IN_APP', 'EMAIL'],
@@ -56,6 +59,33 @@ vi.mock('../../queues/notificationQueue', () => ({
     SYSTEM: ['IN_APP']
   }
 }));
+
+describe('CERF durable notification enqueue', () => {
+  const payload = { userId: 'member', notificationType: 'CERF_SIGNATURE_REQUIRED' as const, channels: ['IN_APP', 'EMAIL'] as ['IN_APP', 'EMAIL'], title: 'Ký CERF', content: 'Hồ sơ cần ký', deduplicationKey: 'CERF-SIGN:request:draw:member' };
+  beforeEach(() => { vi.clearAllMocks(); mocks.preferenceFindOneLeanExec.mockResolvedValue(null); });
+
+  it('queue lỗi phải báo để worker CERF còn thử lại thay vì ghi đã thông báo', async () => {
+    const { enqueueNotification } = await import('../../queues/notificationQueue');
+    mocks.findOneAndUpdateLeanExec.mockResolvedValue({ channels: payload.channels, deliveryStatus: { IN_APP: 'PENDING', EMAIL: 'PENDING' }, attempts: 0 });
+    vi.mocked(enqueueNotification).mockResolvedValue({ enqueued: false, jobId: undefined });
+    await expect(createUserNotification(payload)).rejects.toThrow('chưa được xếp hàng');
+  });
+
+  it('phục hồi từ số lần thử đã lưu, không quay về lần một', async () => {
+    const { enqueueNotification } = await import('../../queues/notificationQueue');
+    mocks.findOneAndUpdateLeanExec.mockResolvedValue({ channels: payload.channels, deliveryStatus: { IN_APP: 'SENT', EMAIL: 'FAILED' }, attempts: 1 });
+    vi.mocked(enqueueNotification).mockResolvedValue({ enqueued: true, jobId: 'queued' });
+    await createUserNotification(payload);
+    expect(enqueueNotification).toHaveBeenCalledWith(expect.objectContaining({ attemptNumber: 2, notificationId: payload.deduplicationKey }));
+  });
+
+  it.each([{ IN_APP: 'SENT', EMAIL: 'SENT', attempts: 1 }, { IN_APP: 'SENT', EMAIL: 'FAILED', attempts: 3 }])('không xếp lại hồ sơ đã gửi hoặc hết retry: %j', async state => {
+    const { enqueueNotification } = await import('../../queues/notificationQueue');
+    mocks.findOneAndUpdateLeanExec.mockResolvedValue({ channels: payload.channels, deliveryStatus: state, attempts: state.attempts });
+    await createUserNotification(payload);
+    expect(enqueueNotification).not.toHaveBeenCalled();
+  });
+});
 
 describe('notificationService preference and notification operations', () => {
   beforeEach(() => {

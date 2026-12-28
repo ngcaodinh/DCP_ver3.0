@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockFindByHash, mockUnpin, mockUpload, mockFindGeofence, mockValidateFieldSessionEvidence, mockReserveSessionPhotos, mockReleaseSessionPhotos, mockBuildReachabilityEllipse, mockRecordTelemetry } = vi.hoisted(() => ({ mockFindByHash: vi.fn(), mockUnpin: vi.fn(), mockUpload: vi.fn(), mockFindGeofence: vi.fn(), mockValidateFieldSessionEvidence: vi.fn(), mockReserveSessionPhotos: vi.fn(), mockReleaseSessionPhotos: vi.fn(), mockBuildReachabilityEllipse: vi.fn(), mockRecordTelemetry: vi.fn() }));
+const { mockFindByHash, mockUnpin, mockUpload, mockFindGeofence, mockValidateFieldSessionEvidence, mockReserveSessionPhotos, mockReleaseSessionPhotos, mockBuildReachabilityEllipse, mockRecordTelemetry, mockValidateQrAnchorScan } = vi.hoisted(() => ({ mockFindByHash: vi.fn(), mockUnpin: vi.fn(), mockUpload: vi.fn(), mockFindGeofence: vi.fn(), mockValidateFieldSessionEvidence: vi.fn(), mockReserveSessionPhotos: vi.fn(), mockReleaseSessionPhotos: vi.fn(), mockBuildReachabilityEllipse: vi.fn(), mockRecordTelemetry: vi.fn(), mockValidateQrAnchorScan: vi.fn() }));
 vi.mock('../../repositories/evidencePhotoRegistryRepository', () => ({ findEvidencePhotoRegistryBySha256FromRepository: mockFindByHash }));
 vi.mock('../../services/projectService', () => ({ unpinProjectEvidenceCidFromPinataWithRetry: mockUnpin, uploadProjectEvidenceFileToPinataWithRetry: mockUpload }));
 vi.mock('../../models/projectGeofenceModel', () => ({ findGeofenceByProjectId: mockFindGeofence }));
 vi.mock('../../services/fieldSession.service', () => ({ validateFieldSessionEvidence: mockValidateFieldSessionEvidence, reserveSessionPhotos: mockReserveSessionPhotos, releaseSessionPhotos: mockReleaseSessionPhotos, findLastGoodFixBeforeInTrack: vi.fn() }));
 vi.mock('../../services/reachabilityConstraint.service', () => ({ buildReachabilityEllipse: mockBuildReachabilityEllipse }));
 vi.mock('../../services/evidenceAssuranceTelemetry.service', () => ({ recordEvidenceAssuranceTelemetry: mockRecordTelemetry }));
+vi.mock('../../services/qrAnchorWindow.service', () => ({ validateQrAnchorScanForEvidence: mockValidateQrAnchorScan }));
 
 import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos } from '../../services/evidencePhotoCapture.service';
 
@@ -22,7 +23,7 @@ function sessionSnapshot(clockOffsetAtSessionStartMs = 0): { fieldSessionId: str
 }
 
 describe('processCapturedEvidencePhotos', () => {
-  beforeEach(() => { vi.clearAllMocks(); mockFindByHash.mockResolvedValue(null); mockFindGeofence.mockResolvedValue(null); mockValidateFieldSessionEvidence.mockResolvedValue(sessionSnapshot()); mockReserveSessionPhotos.mockResolvedValue(undefined); mockReleaseSessionPhotos.mockResolvedValue(undefined); mockBuildReachabilityEllipse.mockResolvedValue(null); mockRecordTelemetry.mockResolvedValue(undefined); mockUpload.mockResolvedValue({ cid: 'bafy-photo', fileName: photo.fileName, mimeType: photo.mimeType }); });
+  beforeEach(() => { vi.clearAllMocks(); mockFindByHash.mockResolvedValue(null); mockFindGeofence.mockResolvedValue(null); mockValidateFieldSessionEvidence.mockResolvedValue(sessionSnapshot()); mockReserveSessionPhotos.mockResolvedValue(undefined); mockReleaseSessionPhotos.mockResolvedValue(undefined); mockBuildReachabilityEllipse.mockResolvedValue(null); mockRecordTelemetry.mockResolvedValue(undefined); mockValidateQrAnchorScan.mockResolvedValue({ isValid: false, isRevoked: false, isWithinServerWindow: false }); mockUpload.mockResolvedValue({ cid: 'bafy-photo', fileName: photo.fileName, mimeType: photo.mimeType }); });
 
   it('pins a valid JPEG and returns normalized metadata without raw image content', async () => {
     const evidencePhotos = await processCapturedEvidencePhotos({ photos: [photo], module: 'PROJECT_CHALLENGE', ownerUserId: 'auditor-1', clientSubmittedAt: submittedAt.toISOString(), serverReceivedAt: submittedAt });
@@ -62,6 +63,14 @@ describe('processCapturedEvidencePhotos', () => {
 
     await expect(processCapturedEvidencePhotos({ photos: [{ ...sessionPhoto, capturedAtClient: ageHours(80) }], module: 'AUDITOR_FIELD_REPORT', ownerUserId: 'auditor-1', projectId: 'project-1', clientSubmittedAt: submittedAt.toISOString(), serverReceivedAt: submittedAt })).rejects.toMatchObject({ errorCode: 'CAPTURE_EXPIRED' });
     await expect(processCapturedEvidencePhotos({ photos: [{ ...photo, capturedAtClient: ageHours(2) }], module: 'AUDITOR_FIELD_REPORT', ownerUserId: 'auditor-1', projectId: 'project-1', clientSubmittedAt: submittedAt.toISOString(), serverReceivedAt: submittedAt })).rejects.toMatchObject({ errorCode: 'CAPTURE_EXPIRED' });
+  });
+
+  it('rejects a declared QR anchor without a valid, fresh server scan before uploading', async () => {
+    const sessionPhoto = { ...photo, fieldSessionId: 'field-session-1', qrAnchorWindowId: 'c0af126e-c30b-4f7e-8996-6420d5bb6bd8' };
+
+    await expect(processCapturedEvidencePhotos({ photos: [sessionPhoto], module: 'AUDITOR_FIELD_REPORT', ownerUserId: 'auditor-1', projectId: 'project-1', clientSubmittedAt: submittedAt.toISOString(), serverReceivedAt: submittedAt })).rejects.toMatchObject({ errorCode: 'CONSTRAINT_CONFLICT' });
+    expect(mockValidateQrAnchorScan).toHaveBeenCalledWith(expect.objectContaining({ qrAnchorWindowId: sessionPhoto.qrAnchorWindowId }));
+    expect(mockUpload).not.toHaveBeenCalled();
   });
 
   it('uses the session-aligned timestamp so a device twenty minutes fast can submit a new session photo', async () => {

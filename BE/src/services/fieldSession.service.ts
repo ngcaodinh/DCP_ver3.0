@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { EVIDENCE_CAPTURE_POLICY, type PositioningSource } from '../constants/evidenceCapturePolicy';
 import {
   closeFieldSessionRecord,
+  commitFieldSessionPhotoReservation,
   createFieldSession,
   findFieldSessionById,
   findRecoverableFieldSessionPhotoReservations,
@@ -17,11 +18,16 @@ import { AuditorFieldReportMongoModel } from '../models/auditorFieldReportModel'
 import { AuditorListingVerificationMongoModel } from '../models/auditorListingVerificationModel';
 import { DisbursementMongoModel } from '../models/disbursementModel';
 import { ProjectChallengeMongoModel } from '../models/projectChallengeModel';
+import { ActiveProjectChallengeModel } from '../models/activeProjectChallengeModel';
+import { DisbursementFieldVerificationMongoModel } from '../models/disbursementFieldVerificationModel';
+import { EmergencyDisbursementMongoModel } from '../models/emergencyDisbursementModel';
+import { DisbursementCreationIntentMongoModel } from '../models/disbursementCreationIntentModel';
 import { findProjectById } from '../repositories/projectRepository';
 import { ApplicationError } from '../utils/applicationError';
 
 export const MAX_FIELD_SESSION_TRACK_POINTS = 2_000;
 const MAX_TRACK_APPEND_RETRIES = 3;
+export const PHOTO_RESERVATION_RECOVERY_DELAY_MS = 15 * 60 * 1000;
 
 /** Mở phiên thực địa và ghi độ lệch đồng hồ phục vụ hiệu chỉnh, không dùng làm cổng từ chối ảnh. */
 export async function openFieldSession(input: {
@@ -148,14 +154,20 @@ export async function releaseSessionPhotos(fieldSessionId: string, auditorUserId
   await releaseFieldSessionPhotoSlots(fieldSessionId, auditorUserId, photoCount, reservationId);
 }
 
-/** Hoàn quota cho ý định đã lưu hoặc HELD chưa được aggregate nghiệp vụ xác nhận, không suy đoán theo tuổi reservation. */
+/** Đối soát quota sau thời gian đệm; CAS với transaction nghiệp vụ bảo đảm không hoàn ảnh đang commit. */
 export async function reconcilePendingSessionPhotoReleases(limit = 50): Promise<number> {
-  const sessions = await findRecoverableFieldSessionPhotoReservations(limit);
+  const sessions = await findRecoverableFieldSessionPhotoReservations(limit, new Date(Date.now() - PHOTO_RESERVATION_RECOVERY_DELAY_MS));
   let releasedCount = 0;
   for (const session of sessions) {
     const recoverableReservations = session.photoReservations.filter(reservation => reservation.status === 'RELEASE_PENDING' || reservation.status === 'HELD');
     for (const reservation of recoverableReservations) {
-      if (reservation.status === 'HELD' && await hasCommittedEvidencePhotoReservation(reservation.reservationId)) continue;
+      // Thời gian đệm tránh hủy upload đang chạy; CAS ở transaction nghiệp vụ mới là chốt chống race.
+      if (reservation.status === 'HELD' && reservation.reservedAt && Date.now() - reservation.reservedAt.getTime() < PHOTO_RESERVATION_RECOVERY_DELAY_MS) continue;
+      if (reservation.status === 'HELD' && await hasCommittedEvidencePhotoReservation(reservation.reservationId)) {
+        // Hồ sơ cũ đã có chứng cứ bền vững: chốt trạng thái để không chiếm mãi batch recovery 50 phiên.
+        await commitFieldSessionPhotoReservation(session.fieldSessionId, session.auditorUserId, reservation.reservationId, reservation.photoCount);
+        continue;
+      }
       if (reservation.status === 'HELD') {
         // Ý định hoàn có thể chưa được ghi trong lần caller gặp lỗi Mongo; chỉ đánh dấu sau khi chứng minh aggregate chưa commit ảnh này.
         await markFieldSessionPhotoReservationForRelease(session.fieldSessionId, session.auditorUserId, reservation.photoCount, reservation.reservationId);
@@ -167,10 +179,14 @@ export async function reconcilePendingSessionPhotoReleases(limit = 50): Promise<
   return releasedCount;
 }
 
-/** Kiểm chứng reservation đã được một trong bốn aggregate evidence commit trước khi worker xét hoàn quota. */
+/** Kiểm mọi aggregate sử dụng capture trước khi hoàn quota để không giải phóng ảnh đã commit ở luồng mới. */
 async function hasCommittedEvidencePhotoReservation(reservationId: string): Promise<boolean> {
   const committedReservations = await Promise.all([
     ProjectChallengeMongoModel.exists({ 'evidencePhotos.fieldSessionReservationId': reservationId }),
+    ActiveProjectChallengeModel.exists({ 'evidencePhotos.fieldSessionReservationId': reservationId }),
+    DisbursementFieldVerificationMongoModel.exists({ 'photos.fieldSessionReservationId': reservationId }),
+    EmergencyDisbursementMongoModel.exists({ 'postAuditPhotos.fieldSessionReservationId': reservationId }),
+    DisbursementCreationIntentMongoModel.exists({ 'payload.evidencePhotos.fieldSessionReservationId': reservationId }),
     AuditorFieldReportMongoModel.exists({ 'photos.fieldSessionReservationId': reservationId }),
     AuditorListingVerificationMongoModel.exists({ 'photos.fieldSessionReservationId': reservationId }),
     DisbursementMongoModel.exists({ 'evidencePhotos.fieldSessionReservationId': reservationId })

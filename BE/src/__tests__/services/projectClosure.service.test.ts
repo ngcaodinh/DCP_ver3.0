@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   claimProjectForClosure: vi.fn(),
@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../repositories/projectRepository', () => ({
   claimProjectForClosureFromRepository: mocks.claimProjectForClosure,
-  updateProject: mocks.updateProject
+  updateProject: mocks.updateProject,
+  updateProjectIfStatus: mocks.updateProject
 }));
 vi.mock('../../services/projectService', () => ({ closeProjectOnBlockchain: mocks.closeProjectOnBlockchain }));
 vi.mock('../../config/logger', () => ({ getLogger: () => ({ error: mocks.loggerError }) }));
@@ -19,8 +20,18 @@ import { closeRejectedProject } from '../../services/projectClosure.service';
 describe('project closure service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('DISBURSEMENT_EXECUTOR_ADDRESS', '');
     mocks.claimProjectForClosure.mockResolvedValue({ projectId: 'project-1', closureAttemptCount: 0, closureClaimedAt: new Date('2026-08-29T00:00:00.000Z') });
     mocks.updateProject.mockResolvedValue({ projectId: 'project-1' });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('chuyển sang chờ ký Executor sau cutover, không dùng ví dịch vụ để đóng dự án', async () => {
+    vi.stubEnv('DISBURSEMENT_EXECUTOR_ADDRESS', '0x1111111111111111111111111111111111111111');
+    await expect(closeRejectedProject('project-1')).resolves.toBe('AWAITING_COMMITTEE');
+    expect(mocks.updateProject).toHaveBeenCalledWith('project-1', 'REJECTED', expect.objectContaining({ closureState: 'AWAITING_COMMITTEE', closureNextAttemptAt: null }));
+    expect(mocks.claimProjectForClosure).not.toHaveBeenCalled();
+    expect(mocks.closeProjectOnBlockchain).not.toHaveBeenCalled();
   });
 
   it('đóng on-chain một lần sau khi claim thành công và đánh dấu SYNCED', async () => {

@@ -1,4 +1,4 @@
-import mongoose, { Schema } from 'mongoose';
+import mongoose, { Schema, type ClientSession } from 'mongoose';
 
 export type AuditorWalletLock = 'UNSTAKING' | 'WITHDRAWING' | 'PAYOUT_IN_FLIGHT' | 'DEBT_SETTLING' | 'ACCOUNT_UPDATING';
 
@@ -128,21 +128,21 @@ export async function acquireAuditorPayoutAccountUpdateLock(auditorUserId: strin
 }
 
 /** Ghi nhận vụ đang xử chỉ khi ví chưa bị thao tác tài sản khác khóa, để Mongo quyết định cuộc đua. */
-export async function acquireAuditorOpenCase(auditorUserId: string, caseId: string): Promise<AuditorStakeGuard | null> {
+export async function acquireAuditorOpenCase(auditorUserId: string, caseId: string, session?: ClientSession): Promise<AuditorStakeGuard | null> {
   const updated = await AuditorStakeGuardModel.findOneAndUpdate(
     { auditorUserId, walletLock: null, openCaseIds: { $ne: caseId } },
     { $addToSet: { openCaseIds: caseId } },
-    { returnDocument: 'after' }
+    { returnDocument: 'after', ...(session ? { session } : {}) }
   ).exec();
   return updated ? updated.toObject() as AuditorStakeGuard : null;
 }
 
 /** Nhả case lock sau khi phán quyết đã chốt; chỉ case đã tồn tại mới bị pull. */
-export async function releaseAuditorOpenCase(auditorUserId: string, caseId: string): Promise<void> {
+export async function releaseAuditorOpenCase(auditorUserId: string, caseId: string, session?: ClientSession): Promise<void> {
   await AuditorStakeGuardModel.findOneAndUpdate(
     { auditorUserId, openCaseIds: caseId },
     { $pull: { openCaseIds: caseId } },
-    { returnDocument: 'after' }
+    { returnDocument: 'after', ...(session ? { session } : {}) }
   ).exec();
 }
 

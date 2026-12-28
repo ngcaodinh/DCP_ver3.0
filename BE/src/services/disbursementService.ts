@@ -1,6 +1,15 @@
+import { commitEvidencePhotoReservations } from './evidencePhotoReservation.service';
 import { ethers } from 'ethers';
+import { withFinalizerExecutionLock } from './finalizerExecutionLock.service';
+import { getPayosBankCode } from '../config/payosBankCodes';
 import { encodeFunctionData } from 'viem';
 import { randomUUID } from 'crypto';
+import { createVerifiedDisbursementIntent, ensureDisbursementBatchEligible } from './disbursementBatch.service';
+import { bindDisbursementFieldVerification } from '../models/disbursementFieldVerificationModel';
+import { computeDisbursementReadiness, preparePriorityQfRefresh, applyPriorityQfRefresh } from './disbursementPriority.service';
+import { mutateDisbursementPriorityQueue } from '../models/disbursementPriorityQueueModel';
+import { assertExecutorRecordScope, findConfirmedExecutorFinalization, getDisbursementExecutorContext, getExecutorBusinessId, getExecutorOperator, parseExecutorCreationReceipt, readVerifiedExecutorRequest } from './disbursementExecutorChain.service';
+import { readRawProjectDonations } from './disbursementBatch.service';
 import { getLogger } from '../config/logger';
 import { runWithWorkerContext } from '../config/requestContext';
 import { ApplicationError } from '../utils/applicationError';
@@ -14,6 +23,7 @@ import {
   findDisbursementsByOrganizationId,
   findDisbursementsByProjectId,
   findDisbursementsByStatus,
+  findDisbursementsForTransferReconciliation,
   findLatestDisbursements,
   findPendingDisbursementByBeneficiary,
   upsertDisbursementRecordByOnChainRequestId,
@@ -28,6 +38,7 @@ import * as eventLoggerService from './event-logger.service';
 import { createKernelClientFromEncryptedOwnerKey } from './zeroDevService';
 import {
   getPayosTransferStatusByReferenceId,
+  verifyPayosEmergencyTransfer,
   verifyPayosTransferWebhookChecksum
 } from './payosService';
 import { removePendingJobsByRequestId } from '../queues/disbursementTransferQueue';
@@ -41,7 +52,6 @@ import { runMongoTransaction } from '../utils/mongoTransaction';
 import { cleanupCapturedEvidencePhotos, processCapturedEvidencePhotos, releaseCapturedEvidencePhotoReservations, type CapturedEvidencePhotoInput, type StoredEvidencePhoto } from './evidencePhotoCapture.service';
 import { enqueueEvidencePostHocLocalization } from './evidencePostHocLocalization.service';
 import {
-  createDisbursementCreationIntent,
   findDisbursementCreationIntentById,
   markDisbursementCreationIntentBroadcast,
   markDisbursementCreationIntentConfirmed,
@@ -119,6 +129,7 @@ let isTransferStatusSweepStarted = false;
 // ============ TYPES ============
 
 export type CreateDisbursementPayload = {
+  budgetEvidenceCid?: string;
   projectId: string;
   amount: number;
   usagePurpose: string;
@@ -452,16 +463,10 @@ function mapRequestModeToContractValue(requestMode: 'NORMAL' | 'EMERGENCY'): num
 /** Hàm chuyển provider transaction id về uint256. Mục đích: truyền tham số finalizeDisbursement đúng kiểu on-chain. */
 function mapProviderTransactionIdToUint256(providerTransactionId: string): bigint {
   const normalizedProviderTransactionId = providerTransactionId.trim();
-  const digitsOnlyValue = normalizedProviderTransactionId.replace(/\D/g, '');
-
-  if (digitsOnlyValue.length > 0) {
-    return BigInt(digitsOnlyValue.slice(0, 60));
-  }
-
-  // Ghi chú logic phức tạp: fallback sang keccak256 để luôn có giá trị deterministic
-  // ngay cả khi cổng thanh toán trả transaction id dạng chuỗi ký tự không phải số.
-  const hashedValue = ethers.keccak256(ethers.toUtf8Bytes(normalizedProviderTransactionId || String(Date.now())));
-  return BigInt(hashedValue);
+  if (!normalizedProviderTransactionId) throw new ApplicationError('Thiếu định danh giao dịch PayOS.', 409, 'PAYOUT_UNVERIFIED');
+  const value = /^\d+$/.test(normalizedProviderTransactionId) ? BigInt(normalizedProviderTransactionId) : BigInt(ethers.keccak256(ethers.toUtf8Bytes(normalizedProviderTransactionId)));
+  if (value <= 0n || value >= 2n ** 256n) throw new ApplicationError('Định danh giao dịch PayOS không hợp lệ.', 409, 'PAYOUT_UNVERIFIED');
+  return value;
 }
 
 /** Hàm chuyển giá trị bất kỳ về chuỗi nullable. Mục đích: tránh lặp logic trim/check rỗng khi parse payload webhook transfer. */
@@ -749,8 +754,17 @@ export async function materializeDisbursementCreationIntent(
     throw new Error('Request mode của RequestCreated không khớp intent đã lưu trước transaction.');
   }
   const recordTimestamp = requestCreatedEventData.createdAt;
+  const qfScores = await preparePriorityQfRefresh([payload.projectId]);
   const record: DisbursementRecord = {
-    requestId: `DS-CHAIN-${requestCreatedEventData.onChainRequestId}`,
+    chainId: payload.chainId ?? null,
+    executorAddress: payload.executorAddress ?? null,
+    priorityQfTrust: qfScores.scores.get(payload.projectId) ?? 0,
+    priorityQfRoundId: qfScores.roundId,
+    priorityMilestoneReadiness: payload.priorityMilestoneReadiness ?? 0,
+    budgetEvidenceCid: payload.budgetEvidenceCid ?? null,
+    batchIndex: payload.batchIndex ?? null,
+    fieldVerificationId: payload.fieldVerificationId ?? null,
+    requestId: payload.chainId && payload.executorAddress ? getExecutorBusinessId(payload.chainId, payload.executorAddress, requestCreatedEventData.onChainRequestId) : `DS-CHAIN-${requestCreatedEventData.onChainRequestId}`,
     onChainRequestId: requestCreatedEventData.onChainRequestId,
     projectId: payload.projectId,
     onChainProjectId: payload.onChainProjectId,
@@ -782,9 +796,14 @@ export async function materializeDisbursementCreationIntent(
     expiredAt: requestCreatedEventData.timeoutDeadline,
     completedAt: null
   };
-  return runMongoTransaction(async session => {
+  return mutateDisbursementPriorityQueue(async session => {
+    await applyPriorityQfRefresh(qfScores, session);
     const persisted = await upsertDisbursementRecordByOnChainRequestId(record, session);
+    if (payload.fieldVerificationId && !await bindDisbursementFieldVerification(payload.fieldVerificationId, intent.intentId, persisted.record.requestId, session)) {
+      throw new ApplicationError('Biên bản không thuộc intent đang phục hồi.', 409, 'FIELD_VERIFICATION_REQUIRED');
+    }
     if (persisted.created) {
+      await commitEvidencePhotoReservations(payload.evidencePhotos, payload.organizationId, session);
       await createEvidencePhotoRegistryRecordsFromRepository(payload.evidencePhotos.map(photo => ({
         contentSha256: photo.contentSha256,
         cid: photo.cid,
@@ -1083,29 +1102,72 @@ function mapBlockchainErrorToApplicationError(error: unknown): ApplicationError 
 }
 
 /** Hàm gọi finalizeDisbursement on-chain. Mục đích: chốt trạng thái COMPLETED và burn token sau khi chuyển khoản thành công. */
-async function finalizeDisbursementOnChain(onChainRequestId: number, providerTransactionId: string): Promise<string> {
-  const { contract } = getAdminWritableMultisigContract();
+async function finalizeDisbursementOnChain(record: DisbursementRecord, providerTransactionId: string): Promise<string> {
   const transactionIdAsUint256 = mapProviderTransactionIdToUint256(providerTransactionId);
-
-  const submittedAtMs = Date.now();
-  const finalizeTransaction = await contract.finalizeDisbursement(BigInt(onChainRequestId), transactionIdAsUint256);
-  const finalizeReceipt = await finalizeTransaction.wait();
-
-  if (!finalizeReceipt) {
-    throw new Error(`Finalize disbursement không trả về transaction receipt. txHash=${finalizeTransaction.hash}`);
+  if (record.executorAddress) {
+    const completedHash = await findConfirmedExecutorFinalization(record, transactionIdAsUint256);
+    if (completedHash) return completedHash;
   }
+  const executor = record.executorAddress ? await getExecutorOperator('FINALIZER_ROLE') : null;
+  if (executor) assertExecutorRecordScope(record, executor);
+  const contract = executor?.writable ?? getAdminWritableMultisigContract().contract;
+  /** Gửi sau khi giữ khóa ví; đọc lại event để caller tới muộn không burn lại. */
+  const submit = async (assertLease: () => Promise<void>): Promise<string> => {
+    if (executor) {
+      const completedHash = await findConfirmedExecutorFinalization(record, transactionIdAsUint256);
+      if (completedHash) return completedHash;
+      const current = await findDisbursementByRequestId(record.requestId);
+      if (!current) throw new ApplicationError('Không tìm thấy nghĩa vụ chốt Executor.', 409, 'CONFLICT');
+      if (current.finalizeSubmittedTransactionHash) {
+        const pendingHash = current.finalizeSubmittedTransactionHash;
+        const receipt = await executor.provider.getTransactionReceipt(pendingHash);
+        if (receipt?.status === 0 && receipt.to?.toLowerCase() === executor.address.toLowerCase()
+          && await receipt.confirmations() >= executor.confirmations
+          && (await executor.provider.getBlock(receipt.blockNumber))?.hash === receipt.blockHash) {
+          // Chỉ bỏ lần gửi revert đã xác minh; nhãn lỗi RPC hoặc mempool thiếu hash không đủ chứng cứ.
+          await updateDisbursementByRequestIdWithCondition(record.requestId, {
+            finalizeSubmittedTransactionHash: pendingHash, finalizeClaimId: record.finalizeClaimId,
+            status: { $in: ['APPROVED', 'EXECUTING'] }
+          }, { finalizeSubmittedTransactionHash: null });
+        }
+        throw new ApplicationError('Khoản chi đang chờ đối soát hash chốt; không gửi thêm giao dịch.', 409, 'CHAIN_UNCONFIRMED');
+      }
+    }
+    await assertLease();
+    const submittedAtMs = Date.now();
+    const finalizeTransaction = await contract.finalizeDisbursement(BigInt(record.onChainRequestId), transactionIdAsUint256);
+    if (executor && !await updateDisbursementByRequestIdWithCondition(record.requestId, {
+      status: { $in: ['APPROVED', 'EXECUTING'] }, finalizeClaimId: record.finalizeClaimId,
+      transferIdempotencyKey: record.transferIdempotencyKey, finalizeSubmittedTransactionHash: null
+    }, { finalizeSubmittedTransactionHash: String(finalizeTransaction.hash) })) {
+      throw new ApplicationError('Chưa lưu được hash chốt; giữ nghĩa vụ để đối soát lại.', 409, 'CONFLICT');
+    }
+    const finalizeReceipt = await finalizeTransaction.wait(executor?.confirmations ?? 1, 60_000);
 
-  recordBlockchainTransaction({
-    operation: 'finalize_disbursement',
-    receipt: finalizeReceipt,
-    startedAtMs: submittedAtMs
-  });
+    if (!finalizeReceipt) {
+      throw new Error(`Finalize disbursement không trả về transaction receipt. txHash=${finalizeTransaction.hash}`);
+    }
 
-  if (Number(finalizeReceipt.status) !== 1) {
-    throw new Error(`Finalize disbursement thất bại. txHash=${finalizeTransaction.hash}`);
-  }
+    recordBlockchainTransaction({
+      operation: 'finalize_disbursement',
+      receipt: finalizeReceipt,
+      startedAtMs: submittedAtMs
+    });
 
-  return String(finalizeTransaction.hash);
+    if (Number(finalizeReceipt.status) !== 1) {
+      throw new Error(`Finalize disbursement thất bại. txHash=${finalizeTransaction.hash}`);
+    }
+
+    if (executor) {
+      // Receipt thành công chưa thay chứng cứ nghiệp vụ: event phải khớp đúng request và mã ngân hàng.
+      const confirmedHash = await findConfirmedExecutorFinalization(record, transactionIdAsUint256);
+      if (!confirmedHash) throw new ApplicationError('Chưa xác minh được event chốt Executor; giữ khoản chi để đối soát.', 409, 'CHAIN_UNCONFIRMED');
+      return confirmedHash;
+    }
+
+    return String(finalizeTransaction.hash);
+  };
+  return executor ? withFinalizerExecutionLock(executor.chainId, executor.signerAddress, submit) : submit(async () => {});
 }
 
 /** Hàm dựng payload nội bộ cho luồng đồng bộ trạng thái transfer. Mục đích: tái sử dụng logic xử lý webhook mà không phụ thuộc callback ngoài. */
@@ -1135,22 +1197,31 @@ function buildInternalTransferStatusPayload(
 }
 
 /** Hàm đồng bộ trạng thái transfer từ PayOS theo requestId. Mục đích: chủ động kéo trạng thái payout cho record EXECUTING khi thiếu webhook. */
-async function synchronizeDisbursementTransferStatusByReferenceId(requestId: string): Promise<void> {
+export async function synchronizeDisbursementTransferStatusByReferenceId(requestId: string, recoverConfirmedExecution = false): Promise<void> {
   if (activeTransferSyncRequestIdSet.has(requestId)) {
     return;
   }
 
   activeTransferSyncRequestIdSet.add(requestId);
   try {
-    const currentRecord = await findDisbursementByRequestId(requestId);
+    let currentRecord = await findDisbursementByRequestId(requestId);
     if (!currentRecord) {
       return;
     }
 
-    const isExecutableStatus = currentRecord.status === 'EXECUTING'
+    const needsVerifiedRecovery = Boolean(currentRecord.executorAddress)
+      && ['APPROVED', 'EXECUTING'].includes(currentRecord.status)
+      && ['MANUAL_REVIEW', 'FAILED'].includes(currentRecord.payosTransferStatus || '');
+    const isExecutableStatus = needsVerifiedRecovery || currentRecord.status === 'EXECUTING'
       || (currentRecord.status === 'APPROVED' && currentRecord.payosTransferStatus === 'PROCESSING');
-    if (!isExecutableStatus) {
+    if (!isExecutableStatus && !recoverConfirmedExecution) {
       return;
+    }
+    if (recoverConfirmedExecution) {
+      if (currentRecord.status === 'COMPLETED') return;
+      if (!currentRecord.executorAddress || (await readVerifiedExecutorRequest(currentRecord)).status !== 4) {
+        throw new ApplicationError('Chỉ phục hồi khoản đã hoàn tất trên Executor.', 409, 'CHAIN_BINDING_MISMATCH');
+      }
     }
 
     let transferStatusSnapshot: PayosTransferStatusSnapshot;
@@ -1169,6 +1240,26 @@ async function synchronizeDisbursementTransferStatusByReferenceId(requestId: str
       return;
     }
 
+    if (recoverConfirmedExecution || needsVerifiedRecovery) {
+      // Chỉ phục hồi bước ghi chi: xác minh lại nguồn ngân hàng và nghĩa vụ chain, không enqueue PayOS.
+      const verifiedTransactionId = verifyPayosEmergencyTransfer(transferStatusSnapshot.rawPayload, {
+        requestId: currentRecord.requestId, amountVnd: currentRecord.amount,
+        bankCode: getPayosBankCode(currentRecord.beneficiaryBankAccount.bankName) || '',
+        bankAccountNumber: currentRecord.beneficiaryBankAccount.bankAccountNumber
+      });
+      if (needsVerifiedRecovery && ![2, 4].includes((await readVerifiedExecutorRequest(currentRecord)).status)) {
+        throw new ApplicationError('Khoản đã chuyển không còn nghĩa vụ Executor hợp lệ; cần đối soát.', 409, 'CHAIN_BINDING_MISMATCH');
+      }
+      const recovered = await updateDisbursementByRequestIdWithCondition(requestId, {
+        status: { $in: ['APPROVED', 'EXECUTING'] }, payosTransferStatus: currentRecord.payosTransferStatus,
+        transferIdempotencyKey: currentRecord.transferIdempotencyKey
+      }, { payosTransferStatus: 'PROCESSING' });
+      if (!recovered) return;
+      currentRecord = recovered;
+      // Trạng thái transaction đã xác minh là nguồn quyết định, không dùng nhãn payout tổng hợp cũ.
+      transferStatusSnapshot = { ...transferStatusSnapshot, transferStatus: 'SUCCESS', providerTransactionId: verifiedTransactionId };
+    }
+
     const internalPayload = buildInternalTransferStatusPayload(
       currentRecord.requestId,
       transferStatusSnapshot,
@@ -1185,32 +1276,23 @@ async function synchronizeDisbursementTransferStatusByReferenceId(requestId: str
   }
 }
 
-/** Hàm quét một lượt các record EXECUTING. Mục đích: tự phục hồi trạng thái transfer cho các request tồn đọng sau restart hoặc rớt callback. */
-async function sweepExecutingDisbursementsOnce(): Promise<void> {
-  const [allExecutingRecordList, allApprovedRecordList] = await Promise.all([
-    findDisbursementsByStatus('EXECUTING'),
-    findDisbursementsByStatus('APPROVED')
-  ]);
+let transferSweepCursor: string | null = null;
+let transferSweepRunning = false;
 
-  // Ghi chú logic phức tạp: giữ backward compatibility cho dữ liệu cũ có thể còn APPROVED + PROCESSING.
-  // Khi đó vẫn phải quét đồng bộ PayOS để tránh request bị kẹt vô thời hạn sau restart.
-  const approvedProcessingRecordList = allApprovedRecordList
-    .filter(approvedRecord => approvedRecord.payosTransferStatus === 'PROCESSING');
-  const recoverableRecordMap = new Map<string, DisbursementRecord>();
-  for (const recoverableRecord of [...allExecutingRecordList, ...approvedProcessingRecordList]) {
-    recoverableRecordMap.set(recoverableRecord.requestId, recoverableRecord);
-  }
-
-  const recoverableRecordList = Array.from(recoverableRecordMap.values());
-  const batchLimitCount = readPositiveIntegerEnv(
-    process.env.DISBURSEMENT_TRANSFER_SWEEP_BATCH_SIZE,
-    transferStatusSweepBatchLimitCount
-  );
-  const executingRecordList = recoverableRecordList.slice(0, batchLimitCount);
-
-  for (const executingRecord of executingRecordList) {
-    await synchronizeDisbursementTransferStatusByReferenceId(executingRecord.requestId);
-  }
+/** Quét luân phiên, cô lập lỗi từng khoản; nguồn DB giữ nghĩa vụ chưa chốt qua restart. */
+export async function sweepExecutingDisbursementsOnce(): Promise<void> {
+  if (transferSweepRunning) return;
+  transferSweepRunning = true;
+  try {
+    const limit = Math.min(100, readPositiveIntegerEnv(process.env.DISBURSEMENT_TRANSFER_SWEEP_BATCH_SIZE, transferStatusSweepBatchLimitCount));
+    const records = await findDisbursementsForTransferReconciliation(transferSweepCursor, limit);
+    for (const record of records) {
+      try { await synchronizeDisbursementTransferStatusByReferenceId(record.requestId); }
+      catch { logger.warn('Khoản chi chưa đối soát xong; giữ nghĩa vụ để thử lại.', { requestId: record.requestId }); }
+      transferSweepCursor = record.requestId;
+    }
+    if (records.length < limit) transferSweepCursor = null;
+  } finally { transferSweepRunning = false; }
 }
 
 /** Hàm khởi động polling định kỳ cho transfer status. Mục đích: đảm bảo BE luôn tự đồng bộ trạng thái payout ngay cả khi webhook không đến. */
@@ -1365,14 +1447,18 @@ export async function processDisbursementTransferWebhook(
   const normalizedTransferStatus = mapTransferWebhookStatus(rawWebhookStatus);
 
   if (normalizedTransferStatus === 'PROCESSING') {
-    const processingRecord = await updateDisbursementByRequestId(disbursementRecord.requestId, {
+    const processingRecord = await updateDisbursementByRequestIdWithCondition(disbursementRecord.requestId, {
+      status: { $in: ['APPROVED', 'EXECUTING'] },
+      payosTransferStatus: { $in: ['PROCESSING', null] },
+      ...(options?.expectedTransferIdempotencyKey ? { transferIdempotencyKey: options.expectedTransferIdempotencyKey } : {})
+    }, {
       status: 'EXECUTING',
       payosTransferStatus: 'PROCESSING',
       payosTransferId: webhookIdentifiers.transferId || disbursementRecord.payosTransferId,
       payosTransferLastError: null
     });
 
-    return mapDisbursementRecordToResult(processingRecord || disbursementRecord);
+    return mapDisbursementRecordToResult(processingRecord || await findDisbursementByRequestId(disbursementRecord.requestId) || disbursementRecord);
   }
 
   if (normalizedTransferStatus === 'FAILED') {
@@ -1435,13 +1521,21 @@ export async function processDisbursementTransferWebhook(
   }
 
   const { claimId, disbursement: claimedDisbursement } = finalizationClaim;
-  const claimedProviderTransactionId = webhookIdentifiers.providerTransactionId
+  let claimedProviderTransactionId = webhookIdentifiers.providerTransactionId
     || claimedDisbursement.payosTransferId
     || claimedDisbursement.requestId;
 
   try {
+    if (claimedDisbursement.executorAddress) {
+      const payout = await getPayosTransferStatusByReferenceId(claimedDisbursement.requestId);
+      claimedProviderTransactionId = verifyPayosEmergencyTransfer(payout.rawPayload, {
+        requestId: claimedDisbursement.requestId, amountVnd: claimedDisbursement.amount,
+        bankCode: getPayosBankCode(claimedDisbursement.beneficiaryBankAccount.bankName) || '',
+        bankAccountNumber: claimedDisbursement.beneficiaryBankAccount.bankAccountNumber
+      });
+    }
     const finalizeTransactionHash = await finalizeDisbursementOnChain(
-      claimedDisbursement.onChainRequestId,
+      claimedDisbursement,
       claimedProviderTransactionId
     );
 
@@ -1545,7 +1639,6 @@ export async function createDisbursementRequest(
   validateCreateDisbursementPayload(payload);
   const user = await ensureDisbursementCreator(userId);
   const {
-    kernelClient,
     smartAccountAddress: organizationSmartAccountAddress,
     effectiveUser
   } = await getKernelClientContextForUser(user);
@@ -1564,14 +1657,20 @@ export async function createDisbursementRequest(
   }
 
   // Phải xác minh roster trước mọi side effect chain để không tạo request không thể đạt ngưỡng 3/5.
+  const batchEligibility = await ensureDisbursementBatchEligible(project.projectId, payload.amount);
+  const readiness = await computeDisbursementReadiness(project, batchEligibility.batchIndex, payload.budgetEvidenceCid);
   await ensureExecutiveCommitteeRosterReady();
 
-  const { contractAddress, contract: readOnlyContract } = getReadOnlyMultisigContract();
+  const executor = await getExecutorOperator('REQUEST_CREATOR_ROLE');
+  const readOnlyContract = executor.contract;
   const onChainProjectId = Number(project.projectId);
+  if (!/^\d+$/.test(project.projectId) || !Number.isSafeInteger(onChainProjectId) || onChainProjectId < 1) {
+    throw new ApplicationError('Mã dự án vượt giới hạn lưu trữ on-chain an toàn.', 409, 'VALIDATION_ERROR');
+  }
 
   let maxWithdrawableAmountAsBigInt: bigint;
   try {
-    maxWithdrawableAmountAsBigInt = await readOnlyContract.getMaxWithdrawableAmount(onChainProjectId);
+    maxWithdrawableAmountAsBigInt = await readOnlyContract.availableBudget(onChainProjectId);
   } catch {
     throw new ApplicationError('Không thể lấy số dư khả dụng từ blockchain.', 502, 'INTERNAL_ERROR');
   }
@@ -1593,12 +1692,10 @@ export async function createDisbursementRequest(
     );
   }
 
-  await ensureDisbursementSignerRoleOnChain(effectiveUser.role, organizationSmartAccountAddress);
-
   const serverReceivedAt = new Date();
   let evidencePhotos: StoredEvidencePhoto[] = [];
   let creationIntent: DisbursementCreationIntent | null = null;
-  let transactionBroadcasted = false;
+  let transactionSubmissionAttempted = false;
   let requestCreatedEventData: RequestCreatedEventData | null = null;
   let creationTransactionHash: string | null = null;
   try {
@@ -1612,6 +1709,10 @@ export async function createDisbursementRequest(
     });
     const evidenceCid = evidencePhotos.map(photo => photo.cid).join(',');
     const intentPayload: DisbursementCreationIntentPayload = {
+      chainId: executor.chainId,
+      executorAddress: executor.address.toLowerCase(),
+      ...batchEligibility,
+      ...readiness,
       projectId: payload.projectId,
       onChainProjectId,
       organizationId: effectiveUser.id,
@@ -1624,28 +1725,11 @@ export async function createDisbursementRequest(
       requestMode: payload.requestMode,
       emergencyReason: payload.requestMode === 'EMERGENCY' ? (payload.emergencyReason || '').trim() || null : null
     };
-    creationIntent = await createDisbursementCreationIntent(intentPayload);
-    const encodedCallData = encodeFunctionData({
-      abi: multisigContractAbiViem,
-      functionName: 'createDisbursementRequest',
-      args: [
-        BigInt(onChainProjectId),
-        organizationSmartAccountAddress,
-        BigInt(payload.amount),
-        BigInt(project.goalAmount),
-        evidenceCid,
-        mapRequestModeToContractValue(payload.requestMode),
-        (payload.emergencyReason || '').trim()
-      ]
-    });
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const transactionHash = await (kernelClient as any).sendTransaction({
-      to: contractAddress as `0x${string}`,
-      data: encodedCallData,
-      value: BigInt(0)
-    }) as `0x${string}`;
-    transactionBroadcasted = true;
+    creationIntent = await createVerifiedDisbursementIntent(intentPayload);
+    // Khi RPC timeout sau khi gửi, giữ ảnh và intent để scanner phục hồi thay vì xóa chứng cứ.
+    transactionSubmissionAttempted = true;
+    const transaction = await executor.writable.createDisbursementRequest(BigInt(onChainProjectId), organizationSmartAccountAddress, BigInt(payload.amount), evidenceCid, mapRequestModeToContractValue(payload.requestMode), (payload.emergencyReason || '').trim());
+    const transactionHash = transaction.hash as `0x${string}`;
     creationTransactionHash = transactionHash;
     try {
       await markDisbursementCreationIntentBroadcast(creationIntent.intentId, transactionHash);
@@ -1657,23 +1741,22 @@ export async function createDisbursementRequest(
       });
     }
 
-    const rpcUrl = process.env.BLOCKCHAIN_RPC_URL?.trim() || '';
-    const provider = new ethers.JsonRpcProvider(rpcUrl);
-    const receipt = await provider.waitForTransaction(transactionHash);
+    const receipt = await transaction.wait(executor.confirmations);
 
     if (!receipt) {
       throw new Error('Không nhận được receipt từ blockchain.');
     }
 
-    requestCreatedEventData = parseRequestCreatedEvent(receipt.logs);
+    requestCreatedEventData = await parseExecutorCreationReceipt(receipt, intentPayload);
   } catch (error) {
-    if (!transactionBroadcasted) {
+    if (!transactionSubmissionAttempted) {
       await releaseCapturedEvidencePhotoReservations(evidencePhotos, effectiveUser.id);
       await cleanupCapturedEvidencePhotos(evidencePhotos);
     }
     if (creationIntent) {
       await markDisbursementCreationIntentError(creationIntent.intentId, error instanceof Error ? error.message : String(error));
     }
+    if (error instanceof ApplicationError) throw error;
     const mappedError = mapBlockchainErrorToApplicationError(error);
     if (mappedError) {
       throw mappedError;
@@ -1711,13 +1794,20 @@ export async function createDisbursementRequest(
 
 // ============ UC7.2: SIGN REQUEST ============
 
-/** Hàm ký duyệt request FR7. Mục đích: ghi chữ ký on-chain, đồng bộ trạng thái, và trigger auto-transfer FR8 khi đủ ngưỡng. */
+/** Ký request FR7 legacy; chặn hồ sơ Executor trước mọi thao tác ví dù cấu hình Executor đang thiếu. */
 export async function signDisbursementRequest(
   userId: string,
   requestId: string,
   comment?: string
 ): Promise<DisbursementResult> {
+  if (process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) throw new ApplicationError('Hãy dùng phiếu EIP-712 của Ủy ban để duyệt Executor.', 409, 'INVALID_STATUS_TRANSITION');
   const user = await ensureDisbursementSigner(userId);
+  const record = await findDisbursementByRequestId(requestId);
+  if (!record) {
+    throw new ApplicationError('Không tìm thấy yêu cầu rút tiền.', 404, 'NOT_FOUND');
+  }
+  // Loại contract gắn với hồ sơ không được thay đổi chỉ vì biến môi trường bị bỏ trống.
+  if (record.executorAddress) throw new ApplicationError('Hãy dùng phiếu EIP-712 của Ủy ban để duyệt Executor.', 409, 'INVALID_STATUS_TRANSITION');
   const {
     kernelClient,
     smartAccountAddress: signerSmartAccountAddress,
@@ -1725,11 +1815,6 @@ export async function signDisbursementRequest(
   } = await getKernelClientContextForUser(user);
 
   await ensureDisbursementSignerRoleOnChain(effectiveUser.role, signerSmartAccountAddress);
-
-  const record = await findDisbursementByRequestId(requestId);
-  if (!record) {
-    throw new ApplicationError('Không tìm thấy yêu cầu rút tiền.', 404, 'NOT_FOUND');
-  }
 
   if (record.status !== 'PENDING') {
     throw new ApplicationError('Yêu cầu không còn ở trạng thái chờ duyệt.', 409, 'INVALID_STATUS_TRANSITION');
@@ -1832,13 +1917,20 @@ export async function signDisbursementRequest(
   return mapDisbursementRecordToResult(updatedRecord);
 }
 
-/** Hàm từ chối request FR7. Mục đích: gọi reject on-chain và đồng bộ trạng thái REJECTED ở MongoDB. */
+/** Từ chối request FR7 legacy; hồ sơ Executor bắt buộc dùng phiếu EIP-712 của người giữ ghế. */
 export async function rejectDisbursementRequest(
   userId: string,
   requestId: string,
   reason: string
 ): Promise<DisbursementResult> {
+  if (process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) throw new ApplicationError('Hãy dùng phiếu EIP-712 của Ủy ban để từ chối Executor.', 409, 'INVALID_STATUS_TRANSITION');
   const user = await ensureDisbursementSigner(userId);
+  const record = await findDisbursementByRequestId(requestId);
+  if (!record) {
+    throw new ApplicationError('Không tìm thấy yêu cầu rút tiền.', 404, 'NOT_FOUND');
+  }
+  // Không cho API legacy dùng trùng ID số của một hồ sơ thuộc Executor.
+  if (record.executorAddress) throw new ApplicationError('Hãy dùng phiếu EIP-712 của Ủy ban để từ chối Executor.', 409, 'INVALID_STATUS_TRANSITION');
   const {
     kernelClient,
     smartAccountAddress: signerSmartAccountAddress,
@@ -1849,11 +1941,6 @@ export async function rejectDisbursementRequest(
 
   if (!reason || reason.trim().length < 5) {
     throw new ApplicationError('Lý do từ chối phải tối thiểu 5 ký tự.', 400, 'VALIDATION_ERROR');
-  }
-
-  const record = await findDisbursementByRequestId(requestId);
-  if (!record) {
-    throw new ApplicationError('Không tìm thấy yêu cầu rút tiền.', 404, 'NOT_FOUND');
   }
 
   if (record.status !== 'PENDING') {
@@ -2091,26 +2178,25 @@ export async function getDisbursementsByProject(projectId: string): Promise<Disb
   return recordList.map(mapDisbursementRecordToResult);
 }
 
-/** Hàm lấy hạn mức rút tối đa. Mục đích: FE hiển thị rule reserve 20% đúng dữ liệu blockchain. */
+/** Lấy hạn mức Executor sau giữ lại 3%, áp thêm trần đợt đầu và khóa chứng từ. */
 export async function getMaxWithdrawableAmount(projectId: string): Promise<{ projectId: string; maxAmount: string; reserve: string }> {
   const project = await findProjectById(projectId);
   if (!project) {
     throw new ApplicationError('Không tìm thấy dự án.', 404, 'NOT_FOUND');
   }
 
-  const { contract: readOnlyContract } = getReadOnlyMultisigContract();
-  const onChainProjectId = Number(project.projectId);
-
-  let maxAmountAsBigInt: bigint;
-  try {
-    maxAmountAsBigInt = await readOnlyContract.getMaxWithdrawableAmount(onChainProjectId);
-  } catch {
-    throw new ApplicationError('Không thể lấy số dư khả dụng.', 502, 'INTERNAL_ERROR');
+  const { contract } = await getDisbursementExecutorContext();
+  const onChainProjectId = BigInt(project.projectId);
+  const [available, completed, frozen] = await Promise.all([contract.availableBudget(onChainProjectId), contract.hasCompletedNormalDisbursement(onChainProjectId), contract.isProjectFrozen(onChainProjectId)]);
+  let maxAmountAsBigInt = frozen ? 0n : BigInt(available);
+  if (!completed && !frozen) {
+    const firstBatchCap = (await readRawProjectDonations(project.projectId)) * 2500n / 10_000n;
+    if (firstBatchCap < maxAmountAsBigInt) maxAmountAsBigInt = firstBatchCap;
   }
 
   return {
     projectId,
     maxAmount: maxAmountAsBigInt.toString(),
-    reserve: '20%'
+    reserve: '3%'
   };
 }

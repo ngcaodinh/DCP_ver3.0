@@ -1,5 +1,6 @@
 import type { Response } from 'express';
 import { z } from 'zod';
+import { openDisbursementPriorityVote } from '../services/disbursementQueueGate.service';
 import type { AuthenticatedRequest } from '../middleware/authenticationMiddleware';
 import {
   getPendingDisbursementCommitteeCases,
@@ -27,6 +28,18 @@ const recoverDeadLetterExecutionSchema = z.object({
 }).strict();
 
 const disbursementVoteParamsSchema = z.object({ requestId: z.string().trim().min(1).max(200) });
+
+/** Mở ngoại lệ công khai có quota riêng, không gộp lý do nhảy hàng với lý do biểu quyết. */
+export async function handleOpenDisbursementQueueException(request: AuthenticatedRequest, response: Response): Promise<void> {
+  if (!request.authenticatedUser) { sendErrorResponse(response, 401, 'Cần đăng nhập.', 'UNAUTHENTICATED'); return; }
+  const params = disbursementVoteParamsSchema.safeParse(request.params);
+  const body = z.object({ reason: z.string().trim().min(30).max(1000) }).strict().safeParse(request.body);
+  if (!params.success || !body.success) { sendErrorResponse(response, 400, 'Lý do ngoại lệ không hợp lệ.', 'VALIDATION_ERROR'); return; }
+  try {
+    await openDisbursementPriorityVote(params.data.requestId, request.authenticatedUser.userId, body.data.reason);
+    sendSuccessResponse(response, 200, 'Đã mở phiếu và công khai ngoại lệ nếu hồ sơ vượt hàng.', { requestId: params.data.requestId });
+  } catch (error) { sendErrorFromUnknown(response, error, 'Không thể mở ngoại lệ hàng đợi.'); }
+}
 
 /** Trả hàng chờ chỉ thuộc snapshot của ủy viên đang đăng nhập. */
 export async function handleGetExecutivePendingDisbursements(

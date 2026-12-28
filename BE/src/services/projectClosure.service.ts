@@ -1,14 +1,19 @@
 import { getProjectActivationBackoffMs, PROJECT_ACTIVATION_CLAIM_TIMEOUT_MS } from '../constants/projectListingPolicy';
 import { getLogger } from '../config/logger';
-import { claimProjectForClosureFromRepository, updateProject } from '../repositories/projectRepository';
+import { claimProjectForClosureFromRepository, updateProject, updateProjectIfStatus } from '../repositories/projectRepository';
 import { closeProjectOnBlockchain } from './projectService';
 
 const logger = getLogger();
 
-export type ProjectClosureOutcome = 'CLOSED' | 'ALREADY_CLAIMED' | 'FAILED';
+export type ProjectClosureOutcome = 'CLOSED' | 'ALREADY_CLAIMED' | 'FAILED' | 'AWAITING_COMMITTEE';
 
 /** Đóng dự án đã bị 5/5 ghế hủy trên blockchain, có lease và backoff để retry không phát giao dịch trùng. */
 export async function closeRejectedProject(projectId: string): Promise<ProjectClosureOutcome> {
+  if (process.env.DISBURSEMENT_EXECUTOR_ADDRESS?.trim()) {
+    // Quyết định Governance cũ không phải chữ ký domain Executor; cần năm người ký đề xuất đóng riêng.
+    const waiting = await updateProjectIfStatus(projectId, 'REJECTED', { closureState: 'AWAITING_COMMITTEE', closureClaimedAt: null, closureNextAttemptAt: null, closureLastError: null, updatedAt: new Date() });
+    return waiting ? 'AWAITING_COMMITTEE' : 'ALREADY_CLAIMED';
+  }
   const claimed = await claimProjectForClosureFromRepository(
     projectId,
     new Date(Date.now() - PROJECT_ACTIVATION_CLAIM_TIMEOUT_MS)
