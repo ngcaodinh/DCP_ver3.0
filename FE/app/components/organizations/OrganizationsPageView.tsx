@@ -1142,6 +1142,7 @@ export default function OrganizationsPageView({ initialPage = 'dashboard' }: Org
           />
 
           <div className="px-4 py-4 sm:px-5 sm:py-5 lg:p-7">
+            <a href="/emergency-disbursement" className="mb-4 inline-block text-sm font-medium text-violet-700 underline">Tạo hồ sơ cứu trợ khẩn cấp CERF</a>
             {activePage === 'dashboard' ? (
               <DashboardSection {...dashboardSectionProps} />
             ) : null}

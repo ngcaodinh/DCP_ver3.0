@@ -2,7 +2,8 @@ import { BrowserProvider, type Eip1193Provider, getAddress } from 'ethers';
 
 export type CommitteeVoteSignaturePayload = {
   signingRequestId: string;
-  domain: { name: 'CommitteeGovernance'; version: '1'; chainId: number; verifyingContract: string };
+  signer?: string;
+  domain: { name: 'CommitteeGovernance' | 'DisbursementExecutor'; version: '1'; chainId: number; verifyingContract: string };
   types: { Vote: Array<{ name: string; type: string }> };
   value: { kind: number; subjectId: string; approved: boolean; reasonHash: string; committeeEpoch: string; nonce: string; deadline: string };
 };
@@ -24,7 +25,10 @@ export async function signCommitteeGovernanceVote(payload: CommitteeVoteSignatur
   }
   const signer = await provider.getSigner();
   // Gọi getAddress để ethers reject địa chỉ provider không hợp lệ trước khi mở popup ký.
-  getAddress(await signer.getAddress());
+  const selectedAddress = getAddress(await signer.getAddress());
+  if (payload.signer && selectedAddress !== getAddress(payload.signer)) {
+    throw new Error('Ví đang chọn không khớp ví quản trị được phép ký.');
+  }
   const signature = await signer.signTypedData(payload.domain, payload.types, {
     ...payload.value,
     committeeEpoch: BigInt(payload.value.committeeEpoch),

@@ -22,6 +22,8 @@ vi.mock('@/app/components/governance/AuditorFieldReportForm', () => ({
   )
 }));
 vi.mock('@/app/components/governance/AuditorFieldReportHistory', () => ({ default: () => <div>Field report history</div> }));
+vi.mock('@/app/components/governance/ActiveProjectChallengePanel', () => ({ default: () => <div>Form khiếu nại đang hoạt động</div> }));
+vi.mock('@/app/components/governance/DisbursementFieldVerificationForm', () => ({ default: () => <div>Form xác minh giải ngân</div> }));
 vi.mock('@/app/components/governance/AuditorListingHistory', () => ({ default: () => <div>Listing history</div> }));
 vi.mock('@/app/components/governance/AuditorListingVerificationForm', () => ({ default: () => <div>Listing verification form</div> }));
 
@@ -71,6 +73,20 @@ describe('AuditorPortalClient', () => {
     await waitFor(() => expect(screen.getByText('Dự án ACTIVE')).toBeInTheDocument());
     expect(screen.queryByRole('dialog', { name: 'Menu nghiệp vụ Auditor' })).not.toBeInTheDocument();
     expect(document.body.style.overflow).toBe('');
+  });
+
+  it('chỉ mở một nghiệp vụ ACTIVE và hỗ trợ chuyển tab bằng bàn phím', async () => {
+    render(<AuditorPortalClient />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Biên bản hiện trường' }));
+    await screen.findByText('Dự án ACTIVE');
+    const report = screen.getByRole('tab', { name: 'Biên bản dự án' });
+    fireEvent.keyDown(report, { key: 'End' });
+    expect(screen.getByRole('tab', { name: 'Khiếu nại' })).toHaveFocus();
+    expect(screen.getByText('Form khiếu nại đang hoạt động')).toBeVisible();
+    expect(screen.queryByText('Field report history')).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Khiếu nại' }), { key: 'ArrowLeft' });
+    expect(screen.getByText('Form xác minh giải ngân')).toBeVisible();
+    expect(screen.queryByText('Form khiếu nại đang hoạt động')).not.toBeInTheDocument();
   });
 
   it('chỉ tải dự án ACTIVE khi Auditor mở tab biên bản hiện trường', async () => {

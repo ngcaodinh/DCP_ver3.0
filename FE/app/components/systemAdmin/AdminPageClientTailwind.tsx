@@ -116,6 +116,8 @@ export default function AdminPageClientTailwind() {
         <div className="space-y-5 p-4 sm:p-5 lg:p-7">
           <header>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">{getPageTitle(activePage)}</h1>
+            <a href="/emergency-disbursement" className="mt-3 inline-block text-sm font-medium text-violet-700 underline">Vận hành và đối soát CERF</a>
+            <a href="/qf-governance" className="ml-4 mt-3 inline-block text-sm font-medium text-violet-700 underline">Vòng QF và sổ tạm ứng</a>
             <p className="mt-1 text-xs leading-5 text-slate-500 sm:text-sm">{pageDescription}</p>
           </header>
           {isDashboard ? (

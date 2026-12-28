@@ -48,6 +48,7 @@ describe('GovernanceLoginPage MetaMask flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    window.history.replaceState({}, '', '/governance/login');
     delete (window as Window & { ethereum?: unknown }).ethereum;
     mocks.fetchApi.mockResolvedValue({ data: { nonce: 'nonce-1', message: 'DCP sign-in message' } });
     mocks.parseJsonSafely.mockResolvedValue(createLoginResponse());
@@ -55,6 +56,7 @@ describe('GovernanceLoginPage MetaMask flow', () => {
   });
 
   afterEach(() => {
+    window.history.replaceState({}, '', '/governance/login');
     vi.unstubAllGlobals();
     delete (window as Window & { ethereum?: unknown }).ethereum;
   });
@@ -204,5 +206,16 @@ describe('GovernanceLoginPage MetaMask flow', () => {
     expect(mocks.persistAuthSession).toHaveBeenCalledWith(expect.objectContaining({
       accessToken: 'access-token', userRole: 'executive_member', userWalletAddress: walletAddress
     }));
+  });
+
+  it('sau đăng nhập từ email mở lại hồ sơ CERF, không tự ký quyết định', async () => {
+    window.history.replaceState({}, '', '/governance/login?returnTo=%2Femergency-disbursement%3FrequestId%3Dcerf-1');
+    const provider = createProvider();
+    provider.request.mockImplementation(async ({ method }: { method: string }) => method === 'eth_chainId' ? '0x13882' : method === 'eth_requestAccounts' ? [walletAddress] : '0xsig');
+    setProvider(provider); vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+    render(<GovernanceLoginPage />);
+    fireEvent.click(screen.getByRole('button', { name: /Kết nối ví MetaMask/ }));
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith('/emergency-disbursement?requestId=cerf-1'));
+    expect(provider.request.mock.calls.map(([payload]) => payload.method)).toEqual(['eth_chainId', 'eth_requestAccounts', 'personal_sign']);
   });
 });

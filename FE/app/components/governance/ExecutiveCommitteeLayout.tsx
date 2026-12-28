@@ -136,6 +136,8 @@ export function ExecutiveCommitteeLayout(props: { viewerRole: ExecutiveViewerRol
         <header>
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#0E7C6B]">Không gian quản trị DAO</p>
           <h1 className="mt-1 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Quyết định minh bạch</h1>
+          <a href="/emergency-disbursement" className="mt-3 inline-block text-sm font-medium text-[#0e7c6b] underline">Hồ sơ CERF cần ký độc lập</a>
+          <a href="/project-controls" className="ml-4 mt-3 inline-block text-sm font-medium text-[#0e7c6b] underline">Quyết định dự án và hậu kiểm</a>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-500">{roleDescription}</p>
         </header>
 

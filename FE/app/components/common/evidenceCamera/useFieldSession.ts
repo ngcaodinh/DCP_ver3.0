@@ -30,24 +30,34 @@ export function useFieldSession(projectId: string): {
   const [isStarting, setIsStarting] = useState(false);
   const [message, setMessage] = useState('');
   const sessionRef = useRef(session);
+  const scopeVersionRef = useRef(0);
   const lastSentAtRef = useRef(0);
   useEffect(() => { sessionRef.current = session; }, [session]);
 
-  /** Đồng bộ session theo project sau khi form đổi dự án để không tái sử dụng track của dự án trước. */
+  /** Đổi scope hoặc tháo form làm mất hiệu lực các lượt đọc track đang chờ của phiên trước. */
   useEffect(() => {
+    scopeVersionRef.current += 1;
     const restoredSession = readPersistedSession(storageKey);
     sessionRef.current = restoredSession;
     lastSentAtRef.current = 0;
     setSession(restoredSession);
+    setIsStarting(false);
+    setMessage('');
+    return () => { scopeVersionRef.current += 1; };
   }, [storageKey]);
 
   /** Đẩy các batch offline theo thứ tự để server idempotent theo recordedAt và không đảo track. */
   const flushTrackPoints = useCallback(async (): Promise<void> => {
     const current = sessionRef.current;
-    const accessToken = readAuthSession()?.accessToken;
-    if (!current || !accessToken || !navigator.onLine) return;
+    const auth = readAuthSession();
+    const accessToken = auth?.accessToken;
+    if (!current || current.projectId !== projectId || !ownerUserId || auth?.userId !== ownerUserId || !accessToken || !navigator.onLine) return;
+    const scopeVersion = scopeVersionRef.current;
     const batches = await listTrackPointBatches(ownerUserId, current.fieldSessionId);
     for (const batch of batches) {
+      // IndexedDB và HTTP đều có thể hoàn tất sau đổi tài khoản/dự án; không gửi tiếp bằng context cũ.
+      if (scopeVersionRef.current !== scopeVersion || readAuthSession()?.userId !== ownerUserId ||
+        sessionRef.current?.fieldSessionId !== current.fieldSessionId || !navigator.onLine) return;
       await fetchApi(buildSameOriginApiUrl(`/api/field-sessions/${current.fieldSessionId}/track-points`), {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -55,13 +65,18 @@ export function useFieldSession(projectId: string): {
       });
       await removeTrackPointBatch(batch.id);
     }
-  }, []);
+  }, [ownerUserId, projectId]);
 
   const activeSessionId = session?.status === 'ACTIVE' ? session.fieldSessionId : null;
+  /** Chỉ ghi GPS vào phiên đang hiển thị của owner hiện tại, kể cả callback thiết bị về sau cleanup. */
   useEffect(() => {
-    if (!activeSessionId || !navigator.geolocation) return undefined;
+    if (!activeSessionId || !navigator.geolocation || readAuthSession()?.userId !== ownerUserId ||
+      sessionRef.current?.fieldSessionId !== activeSessionId || sessionRef.current.projectId !== projectId) return undefined;
+    const scopeVersion = scopeVersionRef.current;
     void flushTrackPoints().catch(() => setMessage('Chưa thể gửi track cũ, sẽ thử lại khi có mạng.'));
     const watchId = navigator.geolocation.watchPosition(position => {
+      if (scopeVersionRef.current !== scopeVersion || readAuthSession()?.userId !== ownerUserId ||
+        sessionRef.current?.fieldSessionId !== activeSessionId) return;
       const positioningSource = classifyPositioningSource(position);
       const fix: SensorWindowFix = {
         latitude: position.coords.latitude,
@@ -86,16 +101,18 @@ export function useFieldSession(projectId: string): {
       navigator.geolocation.clearWatch(watchId);
       window.removeEventListener('online', handleOnline);
     };
-  }, [activeSessionId, flushTrackPoints, ownerUserId]);
+  }, [activeSessionId, flushTrackPoints, ownerUserId, projectId]);
 
-  /** Mở session trên server trước rồi mới bật watch để mỗi mốc track đều có session owner rõ ràng. */
+  /** Mở session trước watch; phản hồi muộn không được gắn phiên cũ vào tài khoản hoặc dự án mới. */
   const startSession = useCallback(async (): Promise<void> => {
     if (session || isStarting) return;
-    const accessToken = readAuthSession()?.accessToken;
-    if (!accessToken) {
+    const auth = readAuthSession();
+    const accessToken = auth?.accessToken;
+    if (!ownerUserId || auth?.userId !== ownerUserId || !accessToken) {
       setMessage('Bạn cần đăng nhập lại để bắt đầu chuyến thực địa.');
       return;
     }
+    const scopeVersion = scopeVersionRef.current;
     setIsStarting(true);
     try {
       const response = await fetchApi<{ fieldSessionId: string; projectId: string; startedAt: string }>(buildSameOriginApiUrl('/api/field-sessions'), {
@@ -104,27 +121,44 @@ export function useFieldSession(projectId: string): {
         body: JSON.stringify({ projectId, clientNowMs: Date.now() })
       });
       const nextSession: FieldSessionState = { ...response.data, status: 'ACTIVE', trackPointCount: 0, lastGoodFixAtMs: null };
+      if (scopeVersionRef.current !== scopeVersion || readAuthSession()?.userId !== ownerUserId) {
+        // Server đã mở phiên: giữ khả năng khôi phục trong namespace cũ, không ghi đè phiên mới hoặc đổi form hiện tại.
+        if (!readPersistedSession(storageKey)) localStorage.setItem(storageKey, JSON.stringify(nextSession));
+        return;
+      }
       localStorage.setItem(storageKey, JSON.stringify(nextSession));
       setSession(nextSession);
       setMessage('Đang ghi track chuyến thực địa.');
     } catch {
+      if (scopeVersionRef.current !== scopeVersion || readAuthSession()?.userId !== ownerUserId) return;
       setMessage('Không thể mở phiên khi chưa có mạng; bạn vẫn có thể chụp ảnh nhưng không được hưởng cửa sổ 72 giờ.');
-    } finally { setIsStarting(false); }
-  }, [isStarting, projectId, session, storageKey]);
+    } finally {
+      if (scopeVersionRef.current === scopeVersion) setIsStarting(false);
+    }
+  }, [isStarting, ownerUserId, projectId, session, storageKey]);
 
-  /** Flush trước khi đóng để ảnh cuối chuyến có cơ hội nhận được tiêu điểm phía sau ở hậu kiểm. */
+  /** Flush trước khi đóng và kiểm lại scope để callback cũ không đóng hoặc xóa phiên mới. */
   const closeSession = useCallback(async (): Promise<void> => {
     const current = sessionRef.current;
-    const accessToken = readAuthSession()?.accessToken;
-    if (!current || !accessToken) return;
+    const auth = readAuthSession();
+    const accessToken = auth?.accessToken;
+    const scopeVersion = scopeVersionRef.current;
+    if (!current || current.projectId !== projectId || !ownerUserId || auth?.userId !== ownerUserId || !accessToken) return;
     try {
       await flushTrackPoints();
+      if (scopeVersionRef.current !== scopeVersion || readAuthSession()?.userId !== ownerUserId) return;
       await fetchApi(buildSameOriginApiUrl(`/api/field-sessions/${current.fieldSessionId}/close`), { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } });
-      localStorage.removeItem(storageKey);
+      // Xóa đúng phiên server đã đóng, nhưng không xóa phiên mới được tab khác ghi vào cùng khóa.
+      if (readPersistedSession(storageKey)?.fieldSessionId === current.fieldSessionId) localStorage.removeItem(storageKey);
+      if (scopeVersionRef.current !== scopeVersion || readAuthSession()?.userId !== ownerUserId) return;
       setSession(null);
       setMessage('Đã đóng chuyến thực địa.');
-    } catch { setMessage('Chưa thể đóng phiên; track vẫn được giữ trên máy để gửi lại.'); }
-  }, [flushTrackPoints, storageKey]);
+    } catch {
+      if (scopeVersionRef.current === scopeVersion && readAuthSession()?.userId === ownerUserId) {
+        setMessage('Chưa thể đóng phiên; track vẫn được giữ trên máy để gửi lại.');
+      }
+    }
+  }, [flushTrackPoints, ownerUserId, projectId, storageKey]);
 
   return { session, isStarting, message, startSession, closeSession };
 }

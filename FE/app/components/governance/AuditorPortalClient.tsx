@@ -1,12 +1,14 @@
 'use client';
 
-import { type ReactElement, useCallback, useEffect, useState } from 'react';
+import { type ReactElement, type KeyboardEvent, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { buildSameOriginApiUrl, fetchApi, type ApiErrorResponse } from '@/app/utils/apiClient';
 import { clearAuthSession, readAuthSession } from '@/app/utils/authSession';
 import { refreshAuthSession } from '@/app/utils/authSessionRefresh';
 import { useLogoutConfirmation } from '@/app/hooks/useLogoutConfirmation';
 import AuditorFieldReportForm from './AuditorFieldReportForm';
+import DisbursementFieldVerificationForm from './DisbursementFieldVerificationForm';
+import ActiveProjectChallengePanel from './ActiveProjectChallengePanel';
 import AuditorStakeAccountPanel from './AuditorStakeAccountPanel';
 import AuditorEarningsPanel from './AuditorEarningsPanel';
 import AuditorFieldReportHistory from './AuditorFieldReportHistory';
@@ -25,11 +27,13 @@ interface AuditorProject {
 }
 
 interface ActiveAuditorProject {
+  pendingFieldVerificationBatchIndex?: number | null;
   projectId: string;
   name: string;
   milestonePlan: Array<{ milestoneIndex: number; milestoneKey: string; description: string }>;
   fieldReport?: { reportId: string } | null;
 }
+const FIELD_WORKFLOWS = [['REPORT', 'Biên bản dự án'], ['DISBURSEMENT', 'Xác minh giải ngân'], ['CHALLENGE', 'Khiếu nại']] as const;
 
 /** Tạo header xác thực cho các API governance cần đọc lại phiên hiện tại. */
 function getAuthorizationHeaders(): HeadersInit {
@@ -50,6 +54,7 @@ export default function AuditorPortalClient(): ReactElement {
   const [activeProjects, setActiveProjects] = useState<ActiveAuditorProject[]>([]);
   const [hasLoadedActiveProjects, setHasLoadedActiveProjects] = useState(false);
   const [activeTab, setActiveTab] = useState<AuditorPortalTab>('CHALLENGES');
+  const [fieldWorkflow, setFieldWorkflow] = useState<'REPORT' | 'DISBURSEMENT' | 'CHALLENGE'>('REPORT');
   const [selectedProject, setSelectedProject] = useState<AuditorProject | null>(null);
   const [notice, setNotice] = useState('');
   const [isProjectsLoading, setIsProjectsLoading] = useState(true);
@@ -154,6 +159,18 @@ export default function AuditorPortalClient(): ReactElement {
 
   const { requestLogout, logoutConfirmationDialog } = useLogoutConfirmation(handleConfirmedLogout);
 
+  /** Di chuyển focus trong nhóm tab bằng phím mũi tên, Home và End. */
+  function handleFieldWorkflowKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number): void {
+    const nextIndex = event.key === 'ArrowRight' ? (index + 1) % FIELD_WORKFLOWS.length
+      : event.key === 'ArrowLeft' ? (index + FIELD_WORKFLOWS.length - 1) % FIELD_WORKFLOWS.length
+        : event.key === 'Home' ? 0 : event.key === 'End' ? FIELD_WORKFLOWS.length - 1 : null;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const next = FIELD_WORKFLOWS[nextIndex][0];
+    setFieldWorkflow(next);
+    document.getElementById(`auditor-workflow-${next}`)?.focus();
+  }
+
   return (
     <>
       <AuditorPortalNavigation activeTab={activeTab} onTabChange={setActiveTab} onLogout={requestLogout} />
@@ -240,10 +257,13 @@ export default function AuditorPortalClient(): ReactElement {
             <div className="border-b border-slate-100 pb-5">
               <p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-700">Giám sát thực địa</p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight text-slate-950">Kiểm tra dự án đang hoạt động</h2>
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">Mỗi dự án chỉ được lập một biên bản. Ảnh được xác thực từ camera, vị trí và không thể nộp đè.</p>
+              <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Nghiệp vụ dự án đang hoạt động">
+                {FIELD_WORKFLOWS.map(([value, label], index) => <button key={value} type="button" role="tab" id={`auditor-workflow-${value}`} aria-selected={fieldWorkflow === value} aria-controls={`auditor-workflow-panel-${value}`} tabIndex={fieldWorkflow === value ? 0 : -1} onKeyDown={event => handleFieldWorkflowKeyDown(event, index)} onClick={() => setFieldWorkflow(value)} className={`min-h-11 rounded-xl px-4 py-2 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-200 ${fieldWorkflow === value ? 'bg-[#0e7c6b] text-white' : 'bg-slate-50 text-slate-600 hover:bg-emerald-50'}`}>{label}</button>)}
+              </div>
             </div>
-            {isActiveProjectsLoading ? <div className="mt-5 h-80 animate-pulse rounded-2xl bg-slate-100" aria-label="Đang tải dự án ACTIVE" /> : <AuditorFieldReportForm projects={activeProjects} onSubmitted={loadActiveProjects} />}
-            {!isActiveProjectsLoading && <AuditorFieldReportHistory fetchAuditorResource={fetchAuditorResourceWithRefresh} />}
+            <div role="tabpanel" id={`auditor-workflow-panel-${fieldWorkflow}`} aria-labelledby={`auditor-workflow-${fieldWorkflow}`}>
+              {isActiveProjectsLoading ? <div className="mt-5 h-80 animate-pulse rounded-2xl bg-slate-100" aria-label="Đang tải dự án ACTIVE" /> : fieldWorkflow === 'REPORT' ? <><AuditorFieldReportForm projects={activeProjects} onSubmitted={loadActiveProjects} /><AuditorFieldReportHistory fetchAuditorResource={fetchAuditorResourceWithRefresh} /></> : fieldWorkflow === 'DISBURSEMENT' ? <DisbursementFieldVerificationForm projects={activeProjects} onSubmitted={loadActiveProjects} /> : <ActiveProjectChallengePanel projects={activeProjects} />}
+            </div>
           </section>
         )}
         </div>

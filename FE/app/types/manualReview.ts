@@ -3,6 +3,8 @@ export type TransferRequestMode = 'NORMAL' | 'EMERGENCY';
 export type ManualReviewTransferStatus = 'PROCESSING' | 'SUCCESS' | 'FAILED' | 'MANUAL_REVIEW';
 
 export interface ManualReviewQueueItem {
+  /** Chỉ mở thao tác khi backend xác nhận; DTO cũ mặc định chờ đối soát. */
+  manualDecisionAllowed?: boolean;
   queueId: string;
   requestId: string;
   projectId: string;

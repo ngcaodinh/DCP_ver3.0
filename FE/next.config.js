@@ -89,6 +89,7 @@ const nextConfig = {
   experimental: {
     instrumentationHook: true
   },
+  /** Cấp quyền thiết bị theo trang thu chứng cứ, tránh policy cấm chồng lên ngoại lệ camera/GPS. */
   async headers() {
     return [
       {
@@ -98,7 +99,7 @@ const nextConfig = {
         ]
       },
       {
-        // Không áp dụng policy cấm thiết bị lên /auditor để tránh browser nhận hai Permissions-Policy mâu thuẫn.
+        // Giữ các header bảo vệ hiện có trên trang hậu kiểm khi tách policy quyền thiết bị.
         source: '/((?!auditor(?:/|$)).*)',
         headers: [
           {
@@ -114,13 +115,16 @@ const nextConfig = {
             value: 'strict-origin-when-cross-origin'
           },
           {
-            key: 'Permissions-Policy',
-            value: 'camera=(), microphone=(), geolocation=()'
-          },
-          {
             key: 'X-Permitted-Cross-Domain-Policies',
             value: 'none'
           }
+        ]
+      },
+      {
+        // Chỉ ngoại lệ đúng segment của hai portal thu chứng cứ; các trang còn lại bị chặn thiết bị.
+        source: '/((?!(?:auditor|emergency-disbursement)(?:/|$)).*)',
+        headers: [
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' }
         ]
       },
       {
@@ -139,6 +143,16 @@ const nextConfig = {
       {
         // Auditor cần gọi camera và GPS trực tiếp để chụp bằng chứng hiện trường; các route khác vẫn bị chặn mặc định.
         source: '/auditor/:path*',
+        headers: [
+          {
+            key: 'Permissions-Policy',
+            value: 'camera=(self), microphone=(), geolocation=(self)'
+          }
+        ]
+      },
+      {
+        // Hậu kiểm CERF dùng cùng camera hiện trường; microphone vẫn bị chặn.
+        source: '/emergency-disbursement/:path*',
         headers: [
           {
             key: 'Permissions-Policy',

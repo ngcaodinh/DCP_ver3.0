@@ -27,6 +27,7 @@ function createDetail() {
     projectId: 'project-001',
     organizationId: 'org-001',
     amount: 1000,
+    manualDecisionAllowed: true,
     requestMode: 'NORMAL' as const,
     emergencyReason: null,
     status: 'APPROVED',
@@ -60,6 +61,14 @@ describe('TransferDetailPage', () => {
     vi.clearAllMocks();
     vi.mocked(readAuthSession).mockReturnValue({ accessToken: 'token-001', userRole: 'admin' });
     vi.mocked(fetchApi).mockResolvedValue({ success: true, message: '', data: createDetail() } as never);
+  });
+
+  it.each([false, undefined])('chờ đối soát khi quyền quyết định là %s', async (manualDecisionAllowed) => {
+    vi.mocked(fetchApi).mockResolvedValue({ success: true, data: { ...createDetail(), manualDecisionAllowed } } as never);
+    render(<TransferDetailPage />);
+    expect(await screen.findByText('Chờ đối soát')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument();
   });
 
   it('guard non-admin trước API detail', async () => {

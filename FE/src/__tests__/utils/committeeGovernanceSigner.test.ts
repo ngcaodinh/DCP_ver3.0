@@ -53,4 +53,10 @@ describe('committeeGovernanceSigner', () => {
     delete (window as Window & { ethereum?: unknown }).ethereum;
     await expect(signCommitteeGovernanceVote(payload)).rejects.toThrow('Không tìm thấy MetaMask');
   });
+
+  it('không mở popup ký khi ví đang chọn khác ví quản trị server yêu cầu', async () => {
+    mocks.getSigner.mockResolvedValue({ getAddress: async () => '0x1111111111111111111111111111111111111111', signTypedData: mocks.signTypedData });
+    await expect(signCommitteeGovernanceVote({ ...payload, signer: '0x2222222222222222222222222222222222222222' })).rejects.toThrow('không khớp ví quản trị');
+    expect(mocks.signTypedData).not.toHaveBeenCalled();
+  });
 });

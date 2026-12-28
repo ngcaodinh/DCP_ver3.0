@@ -158,4 +158,18 @@ describe('NotificationBell', () => {
     expect(screen.getByRole('region', { name: 'Danh sách thông báo' })).toBeInTheDocument();
     expect(mockPush).not.toHaveBeenCalled();
   });
+
+  it('mở đúng hồ sơ CERF sau khi đánh dấu thông báo hậu kiểm đã đọc', async () => {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    mockUseNotifications.mockReturnValue(createNotificationsQuery({ data: { unreadCount: 1,
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1, hasNextPage: false },
+      notifications: [{ notificationId: 'CERF-OVERDUE', notificationType: 'CERF_POST_AUDIT_OVERDUE', title: 'Hậu kiểm CERF quá hạn', content: 'Cần Ủy ban xem xét.', isRead: false,
+        metadata: { emergencyRequestId: requestId }, createdAt: '2026-09-26T00:00:00Z' }] } }));
+    render(<NotificationBell />);
+    fireEvent.click(screen.getByRole('button', { name: '1 thông báo chưa đọc' }));
+    fireEvent.click(screen.getByRole('button', { name: /Hậu kiểm CERF quá hạn, chưa đọc/ }));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`/emergency-disbursement?requestId=${requestId}`));
+    expect(mockMutateAsync).toHaveBeenCalledWith('CERF-OVERDUE');
+    expect(screen.queryByRole('region', { name: 'Danh sách thông báo' })).not.toBeInTheDocument();
+  });
 });

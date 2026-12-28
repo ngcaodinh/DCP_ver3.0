@@ -197,11 +197,16 @@ export default function DonationModal({ campaignItem, onClose, onDonationSuccess
     setTransactionStatus('finalizing');
     try {
       const record = await recordDonationByTransactionHash(accessToken, projectId, transactionHash);
-      setCertificateVerificationUrl(record.certificate?.verificationUrl ?? null);
       setTransactionStatus('success');
-      setStatusMessage(record.certificate
-        ? 'Giao dịch đã được blockchain ghi nhận. Chứng nhận đang chờ finality và thường được gửi qua email trong 5–20 giây.'
-        : 'Giao dịch quyên góp đã được blockchain ghi nhận thành công.');
+      if ('status' in record) {
+        setCertificateVerificationUrl(null);
+        setStatusMessage('Yêu cầu ghi nhận quyên góp đã được tiếp nhận an toàn và đang được xử lý. Lịch sử quyên góp sẽ được cập nhật sau ít phút.');
+      } else {
+        setCertificateVerificationUrl(record.certificate?.verificationUrl ?? null);
+        setStatusMessage(record.certificate
+          ? 'Giao dịch đã được blockchain ghi nhận. Chứng nhận đang chờ finality và thường được gửi qua email trong 5–20 giây.'
+          : 'Giao dịch quyên góp đã được blockchain ghi nhận thành công.');
+      }
     } catch {
       setTransactionStatus('failed');
       setCertificateVerificationUrl(null);

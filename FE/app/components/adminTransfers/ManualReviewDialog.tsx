@@ -21,6 +21,9 @@ type ManualReviewDialogProps = {
 /** Chuyển lỗi action A3 thành thông điệp an toàn, phản ánh đúng trạng thái PayOS. */
 function getManualReviewActionErrorMessage(error: unknown): string {
   const apiError = error as Partial<ApiErrorResponse>;
+  if (apiError.errorCode === 'RECONCILIATION_REQUIRED') {
+    return 'Khoản chi đang chờ đối soát; chưa thể gửi lại hoặc từ chối.';
+  }
   if (apiError.statusCode === 409) {
     return 'PayOS đang xử lý hoặc đã thành công; chờ webhook đối soát rồi thử lại.';
   }

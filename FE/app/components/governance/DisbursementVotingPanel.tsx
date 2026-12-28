@@ -13,7 +13,7 @@ type DeviationLevel = ExecutiveDeviationLevel;
 type CommitteeCase = { requestId: string; votes: Array<{ voterRole: string; decision: 'APPROVE' | 'REJECT' }> };
 type PendingDisbursementCase = {
   committeeCase: CommitteeCase;
-  disbursement: { requestId: string; amount: number; usagePurpose: string; requestMode: string; timeoutDeadline: string | null };
+  disbursement: { requestId: string; amount: number; usagePurpose: string; requestMode: string; timeoutDeadline: string | null; priorityRank?: number; priorityQfNormalized?: number; priorityMilestoneReadiness?: number; priorityAging?: number; priorityVotingOpenedAt?: string | null };
   monitoring: {
     projectId: string;
     highestDeviationLevel: DeviationLevel;
@@ -37,6 +37,7 @@ export function DisbursementVotingPanel(): ReactElement {
   const [cases, setCases] = useState<PendingDisbursementCase[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [reasonByRequestId, setReasonByRequestId] = useState<Record<string, string>>({});
+  const [exceptionReasonByRequestId, setExceptionReasonByRequestId] = useState<Record<string, string>>({});
   const [acknowledgedRiskByRequestId, setAcknowledgedRiskByRequestId] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState('');
   const [isLoading, setIsLoading] = useState(true);
@@ -102,6 +103,19 @@ export function DisbursementVotingPanel(): ReactElement {
     }
   };
 
+  /** Mở ngoại lệ riêng biệt để người dùng biết lý do và danh tính người mở sẽ được công khai. */
+  async function openException(requestId: string): Promise<void> {
+    setSubmittingRequestId(requestId);
+    try {
+      await fetchApi(buildSameOriginApiUrl('/api/disbursement/executive/' + encodeURIComponent(requestId) + '/queue-exception'), {
+        method: 'POST', headers: getVotingHeaders(), body: JSON.stringify({ reason: exceptionReasonByRequestId[requestId] || '' })
+      });
+      setNotice('Đã mở quyền biểu quyết. Ngoại lệ vượt hàng đã được ghi trên Cổng Minh bạch.');
+      await loadCases();
+    } catch (error) { setNotice(getApiErrorMessage(error, 'Không thể mở ngoại lệ.')); }
+    finally { setSubmittingRequestId(null); }
+  }
+
   return <section aria-labelledby="disbursement-title" className="min-w-0 rounded-3xl border border-slate-200/80 bg-white/90 p-4 shadow-[0_16px_35px_-28px_rgba(15,23,42,0.45)] backdrop-blur sm:p-6">
     <header className="flex flex-col gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
@@ -114,6 +128,7 @@ export function DisbursementVotingPanel(): ReactElement {
 
     <p className="mt-4 rounded-2xl border border-emerald-100 bg-emerald-50 p-3 text-sm leading-6 text-emerald-950 sm:p-4"><span className="font-bold">Quy tắc cố định:</span> Chủ tịch bắt buộc + ít nhất 2/4 Ủy viên cùng một quyết định. Bốn Ủy viên không có Chủ tịch vẫn chưa đạt.</p>
     {notice ? <p role="status" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-950">{notice}</p> : null}
+    <button type="button" onClick={() => void loadCases()} disabled={isLoading} className="mt-3 rounded-lg border px-3 py-2 text-sm">Tải lại thứ tự ưu tiên</button>
 
     {isLoading ? <div aria-label="Đang tải hàng chờ giải ngân" className="mt-5 space-y-4">
       {Array.from({ length: 2 }).map((_, index) => <div key={index} className="animate-pulse rounded-2xl border border-slate-100 p-4"><div className="flex justify-between gap-4"><div className="h-5 w-36 rounded bg-slate-200" /><div className="h-8 w-28 rounded-full bg-emerald-100" /></div><div className="mt-3 h-4 w-2/3 rounded bg-slate-200" /><div className="mt-5 h-44 rounded-xl bg-slate-100" /><div className="mt-4 h-24 rounded-xl bg-slate-100" /></div>)}
@@ -157,6 +172,10 @@ export function DisbursementVotingPanel(): ReactElement {
         </div>
 
         <dl className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div><dt className="text-xs text-slate-500">Điểm ưu tiên</dt><dd className="font-mono">{(item.disbursement.priorityRank ?? 0).toFixed(3)}</dd></div>
+          <div><dt className="text-xs text-slate-500">QF chuẩn hóa</dt><dd className="font-mono">{(item.disbursement.priorityQfNormalized ?? 0).toFixed(3)}</dd></div>
+          <div><dt className="text-xs text-slate-500">Đầy đủ hồ sơ</dt><dd>{((item.disbursement.priorityMilestoneReadiness ?? 0) * 100).toFixed(0)}%</dd></div>
+          <div><dt className="text-xs text-slate-500">Điểm chờ</dt><dd className="font-mono">{(item.disbursement.priorityAging ?? 0).toFixed(3)}</dd></div>
           <div className="rounded-xl bg-slate-50 p-2.5"><dt className="text-[11px] text-slate-500">Phiếu Chủ tịch</dt><dd className="mt-1 font-bold text-slate-900">{chairVotes.length}/1</dd></div>
           <div className="rounded-xl bg-slate-50 p-2.5"><dt className="text-[11px] text-slate-500">Phiếu Ủy viên</dt><dd className="mt-1 font-bold text-slate-900">{memberVotes.length}/4</dd></div>
           <div className="rounded-xl bg-emerald-50 p-2.5"><dt className="text-[11px] text-emerald-700">Đồng ý</dt><dd className="mt-1 font-bold text-emerald-900">{approveVotes}</dd></div>
@@ -176,6 +195,14 @@ export function DisbursementVotingPanel(): ReactElement {
         <label className="mt-4 block text-sm font-bold text-slate-800">Lý do biểu quyết
           <textarea aria-label={'Lý do cho ' + item.disbursement.requestId} value={reasonByRequestId[item.disbursement.requestId] || ''} onChange={event => setReasonByRequestId(current => ({ ...current, [item.disbursement.requestId]: event.target.value }))} className="mt-2 min-h-28 w-full rounded-xl border border-slate-200 bg-white p-3 text-base font-normal leading-6 outline-none transition-colors placeholder:text-slate-400 focus:border-[#0E7C6B] focus:ring-2 focus:ring-emerald-100" placeholder="Nêu căn cứ biểu quyết (ít nhất 10 ký tự)" maxLength={500} />
         </label>
+        {!item.disbursement.priorityVotingOpenedAt && <details className="mt-4 rounded-xl border border-amber-200 p-3">
+          <summary className="cursor-pointer font-semibold text-amber-900">Xử lý ngoại lệ khi hồ sơ không đứng đầu</summary>
+          <p className="mt-2 text-sm">Tối đa 2 lần mỗi tháng cho toàn hệ thống. Lý do và người mở được công khai; không nhập thông tin cá nhân nhạy cảm.</p>
+          <label className="mt-2 block text-sm">Lý do vượt hàng (30–1000 ký tự)
+            <textarea className="mt-1 w-full rounded-lg border p-2" minLength={30} maxLength={1000} value={exceptionReasonByRequestId[item.disbursement.requestId] || ''} onChange={event => setExceptionReasonByRequestId(current => ({ ...current, [item.disbursement.requestId]: event.target.value }))} />
+          </label>
+          <button type="button" className="mt-2 rounded-lg bg-amber-800 px-3 py-2 text-white disabled:opacity-50" disabled={isSubmitting || (exceptionReasonByRequestId[item.disbursement.requestId] || '').trim().length < 30} onClick={() => void openException(item.disbursement.requestId)}>Công khai lý do và mở ngoại lệ</button>
+        </details>}
         <div className="mt-4 grid grid-cols-1 gap-2 sm:flex">
           <button type="button" disabled={isSubmitting || (requiresAcknowledgement && !acknowledgedRiskByRequestId[item.disbursement.requestId])} onClick={() => void vote(item.disbursement.requestId, 'APPROVE')} className="min-h-11 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60">{isSubmitting ? 'Đang gửi phiếu…' : 'Đồng ý giải ngân'}</button>
           <button type="button" disabled={isSubmitting || (requiresAcknowledgement && !acknowledgedRiskByRequestId[item.disbursement.requestId])} onClick={() => void vote(item.disbursement.requestId, 'REJECT')} className="min-h-11 rounded-xl bg-rose-700 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-rose-800 disabled:cursor-wait disabled:opacity-60">{isSubmitting ? 'Đang gửi phiếu…' : 'Từ chối giải ngân'}</button>

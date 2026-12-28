@@ -31,6 +31,12 @@ export type DonationCertificateReference = { certificateId: string; issuanceStat
 /** Response record donation dùng cho UX finality thay vì fire-and-forget API. */
 export type RecordDonationResponse = { transactionHash: string; projectId: string; amount: number; timestamp: string; isAnonymous: boolean; certificate: DonationCertificateReference | null; };
 
+/** Xác nhận API đã lưu bền yêu cầu ghi nhận donation vào queue để worker xử lý nền. */
+export type QueuedDonationRecordResponse = { jobId: string; status: 'QUEUED'; };
+
+/** Response record donation có thể là kết quả đồng bộ cũ hoặc xác nhận queue-first. */
+export type DonationRecordSubmissionResponse = RecordDonationResponse | QueuedDonationRecordResponse;
+
 /** Trạng thái hiển thị cho guest donation flow — ánh xạ từ GuestDonationStatus. */
 export type GuestTransactionStatus = 'idle' | 'decrypting' | 'building' | 'paymaster' | 'submitting' | 'indexing' | 'success' | 'failed';
 

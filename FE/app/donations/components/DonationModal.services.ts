@@ -5,7 +5,7 @@
  */
 import { ApiErrorResponse, buildApiUrl, fetchApi } from '../../utils/apiClient';
 import { resolveRelayProjectId } from './DonationModal.helpers';
-import type { RecordDonationResponse } from './DonationModal.types';
+import type { DonationRecordSubmissionResponse } from './DonationModal.types';
 
 /* ============================================================
  * AUTHENTICATED DONATION — ONE-CLICK FLOW
@@ -58,13 +58,13 @@ export async function recordDonationByTransactionHash(
   accessToken: string,
   projectId: string,
   transactionHash: string,
-): Promise<RecordDonationResponse> {
+): Promise<DonationRecordSubmissionResponse> {
   const normalizedProjectId = resolveRelayProjectId(projectId);
   if (!normalizedProjectId) {
     throw { statusCode: 400, errorCode: 'VALIDATION_ERROR', message: 'Mã dự án không hợp lệ để ghi nhận giao dịch.' } as ApiErrorResponse;
   }
 
-  const response = await fetchApi<RecordDonationResponse>(buildApiUrl('/donations/record'), {
+  const response = await fetchApi<DonationRecordSubmissionResponse>(buildApiUrl('/donations/record'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

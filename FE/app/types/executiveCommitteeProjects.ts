@@ -2,7 +2,7 @@
 export type ExecutiveDeviationLevel = 'INSIDE' | 'WITHIN_ACCURACY' | 'DEVIATED' | 'CRITICAL' | 'NO_GEOFENCE';
 
 /** Nguồn ảnh evidence đã được backend gán chính xác để tránh nhầm khiếu nại với biên bản tích cực. */
-export type ExecutiveEvidenceSource = 'PROJECT_CHALLENGE' | 'AUDITOR_LISTING_VERIFICATION' | 'AUDITOR_FIELD_REPORT' | 'DISBURSEMENT_EVIDENCE';
+export type ExecutiveEvidenceSource = 'PROJECT_CHALLENGE' | 'AUDITOR_LISTING_VERIFICATION' | 'AUDITOR_FIELD_REPORT' | 'DISBURSEMENT_FIELD_VERIFICATION' | 'DISBURSEMENT_EVIDENCE';
 
 /** Ảnh evidence an toàn để hiển thị cho Ủy ban, không chứa hash nội bộ hay metadata thiết bị nhạy cảm. */
 export type ExecutiveEvidencePhoto = {

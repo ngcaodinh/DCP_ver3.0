@@ -10,15 +10,16 @@ async function getAuditorPermissionsPolicy(): Promise<string | undefined> {
 }
 
 describe('nextConfig Permissions-Policy', () => {
-  it('allows camera and geolocation only for Auditor evidence capture', async () => {
+  it('allows camera and geolocation for Auditor evidence capture', async () => {
     await expect(getAuditorPermissionsPolicy()).resolves.toBe('camera=(self), microphone=(), geolocation=(self)');
   });
 
-  it('does not apply the global device-denial policy to Auditor routes', async () => {
+  /** Rule mặc định phải loại trừ đúng hai portal thu chứng cứ. */
+  it('does not apply the global device-denial policy to evidence capture routes', async () => {
     const routes = await nextConfig.headers();
     const globalPermissionsRoute = routes.find((route: { source: string; headers: Array<{ key: string }> }) =>
       route.headers.some(header => header.key === 'Permissions-Policy' && route.source !== '/auditor/:path*'));
 
-    expect(globalPermissionsRoute?.source).toBe('/((?!auditor(?:/|$)).*)');
+    expect(globalPermissionsRoute?.source).toBe('/((?!(?:auditor|emergency-disbursement)(?:/|$)).*)');
   });
 });

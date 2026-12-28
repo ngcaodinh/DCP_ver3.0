@@ -77,6 +77,7 @@ describe('ManualReviewDialog', () => {
   });
 
   it.each([
+    [{ statusCode: 409, errorCode: 'RECONCILIATION_REQUIRED', message: 'pending' }, 'Khoản chi đang chờ đối soát; chưa thể gửi lại hoặc từ chối.'],
     [{ statusCode: 400, errorCode: 'INVALID_STATUS_TRANSITION', message: 'stale' }, 'Item không còn ở trạng thái manual review.'],
     [{ statusCode: 404, errorCode: 'NOT_FOUND', message: 'missing' }, 'Không tìm thấy item manual review; danh sách sẽ được làm mới.'],
     [{ statusCode: 429, errorCode: 'RATE_LIMITED', message: 'slow down' }, 'vượt giới hạn 20 thao tác/phút'],

@@ -38,6 +38,7 @@ type AuditLog = {
 };
 
 type DetailData = {
+  manualDecisionAllowed?: boolean;
   requestId: string;
   projectId: string;
   organizationId: string;
@@ -178,6 +179,7 @@ export default function TransferDetailPage() {
   }
 
   const isManualReview = data.payosTransferStatus === 'MANUAL_REVIEW';
+  const canDecide = isManualReview && data.manualDecisionAllowed === true;
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
@@ -209,7 +211,10 @@ export default function TransferDetailPage() {
               <h1 className="text-base font-bold text-slate-900">Chi tiết Disbursement</h1>
               <p className="mt-0.5 font-mono text-xs text-slate-500">{data.requestId}</p>
             </div>
-            {isManualReview && (
+            {isManualReview && !canDecide && (
+              <span className="text-sm font-medium text-amber-700">Chờ đối soát</span>
+            )}
+            {canDecide && (
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -356,7 +361,7 @@ export default function TransferDetailPage() {
         )}
       </div>
 
-      {dialog && data && (
+      {dialog && canDecide && (
         <ManualReviewDialog
           requestId={data.requestId}
           projectId={data.projectId}

@@ -50,6 +50,7 @@ function createItem(index: number, requestMode: 'NORMAL' | 'EMERGENCY' = 'NORMAL
     projectId: `project-${index}`,
     organizationId: 'org-001',
     amount: 1000,
+    manualDecisionAllowed: true,
     requestMode,
     emergencyReason: null,
     payosTransferStatus: 'MANUAL_REVIEW' as const,
@@ -108,6 +109,17 @@ describe('TransferStatusPanel', () => {
       error: null,
       refetch: vi.fn()
     } as never);
+  });
+
+  it.each([false, undefined])('ẩn thao tác cả desktop/mobile khi quyền quyết định là %s', (manualDecisionAllowed) => {
+    vi.mocked(useManualReviewQueue).mockReturnValue({
+      data: { items: [{ ...createItem(0), manualDecisionAllowed }], total: 1, page: 1, limit: 50, totalPages: 1 },
+      isPending: false, isError: false, error: null, refetch: vi.fn()
+    } as never);
+    renderPanel();
+    expect(screen.getAllByText('Chờ đối soát')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /Approve/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Reject/ })).not.toBeInTheDocument();
   });
 
   it('dùng một query list và một aggregate count query cho mỗi lần render dashboard', () => {

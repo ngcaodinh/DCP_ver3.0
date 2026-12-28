@@ -65,11 +65,12 @@ export default function RegulatoryBodiesPageClientTailwind() {
       <section className="flex-1 p-0">
         <Topbar breadcrumbTitle={getPageTitle(activePage)} userDisplayName={userDisplayName} userEmail={userEmail} userWalletAddress={userWalletAddress} notificationContent={<NotificationBell />} onOpenMobileMenu={() => undefined} onLogout={requestLogout} />
         <div className="space-y-5 p-4 lg:p-7">
-          <header><h1 className="text-2xl font-bold">{getPageTitle(activePage)}</h1><p className="mt-1 text-xs text-slate-500">Giám sát tuân thủ và vận hành</p></header>
+          <header><h1 className="text-2xl font-bold">{getPageTitle(activePage)}</h1><p className="mt-1 text-xs text-slate-500">Giám sát tuân thủ và vận hành</p><a href="/emergency-disbursement" className="mt-3 inline-block text-sm font-medium text-violet-700 underline">Hồ sơ CERF và ký giám sát khẩn cấp</a></header>
+          <a href="/qf-governance" className="inline-block text-sm font-medium text-violet-700 underline">Vòng QF và sổ tạm ứng</a>
           {activePage === 'dashboard' ? (
             <section className="max-w-3xl rounded-xl border border-violet-200 bg-violet-50 p-6">
               <h2 className="text-lg font-semibold text-violet-950">Quyền quyết định giải ngân đã chuyển giao</h2>
-              <p className="mt-2 text-sm leading-6 text-violet-900">Cơ quan giám sát tiếp tục duyệt hồ sơ, KYC và theo dõi tuân thủ. Bỏ phiếu giải ngân hoặc ghi đè GPS không còn là chức năng hợp lệ của cổng này.</p>
+              <p className="mt-2 text-sm leading-6 text-violet-900">Cơ quan giám sát tiếp tục duyệt hồ sơ, KYC và theo dõi tuân thủ. Giải ngân thường thuộc Ủy ban Điều hành; với CERF, cơ quan giám sát ký độc lập bằng ví MetaMask ở cổng hồ sơ khẩn cấp.</p>
             </section>
           ) : <NonDashboardPanel selectedPageKey={activePage} accessToken={readAuthSession().accessToken || undefined} onPushToast={(titleText, bodyText, tone) => addToast({ titleText, bodyText, tone })} />}
         </div>

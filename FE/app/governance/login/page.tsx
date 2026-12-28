@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { buildApiUrl, fetchApi, getApiErrorMessage, parseJsonSafely } from '@/app/utils/apiClient';
 import { clearAuthSession, persistAuthSession } from '@/app/utils/authSession';
+import { resolveGovernanceLoginDestination } from '@/app/utils/governanceLoginDestination';
 
 type EthereumProvider = {
   request: (request: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -36,14 +37,6 @@ const POLYGON_AMOY_NETWORK = {
 } as const;
 const METAMASK_FOX_ICON_URL = 'https://images.ctfassets.net/clixtyxoaeas/1ezuBGezqfIeifWdVtwU4c/d970d4cdf13b163efddddd5709164d2e/MetaMask-icon-Fox.svg';
 const HONEYCOMB_PATTERN = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='52'%3E%3Cpolygon points='30,2 58,16 58,44 30,58 2,44 2,16' fill='none' stroke='rgba(255,255,255,0.08)' stroke-width='1.5'/%3E%3C/svg%3E\")";
-
-/** Điều hướng quản trị sau xác thực; không cho role lạ rơi vào cổng Ủy ban. */
-function resolveGovernanceDestination(role: string): string | null {
-  if (role === 'admin') return '/admin';
-  if (role === 'executive_chair') return '/executive/chair';
-  if (role === 'executive_member') return '/executive/member';
-  return null;
-}
 
 /** Hiển thị cổng MetaMask độc lập, không ảnh hưởng màn đăng nhập Google của người dùng thường. */
 export default function GovernanceLoginPage(): ReactElement {
@@ -113,7 +106,7 @@ export default function GovernanceLoginPage(): ReactElement {
         const errorMessage = data && typeof data === 'object' && 'message' in data ? data.message : undefined;
         throw new Error(typeof errorMessage === 'string' ? errorMessage : 'Đăng nhập ví thất bại.');
       }
-      const destination = resolveGovernanceDestination(data.user.role);
+      const destination = resolveGovernanceLoginDestination(data.user.role, new URLSearchParams(window.location.search).get('returnTo'));
       if (!destination) throw new Error('Ví này chưa được cấp quyền quản trị. Liên hệ quản trị viên.');
       persistAuthSession({
         accessToken: data.accessToken,

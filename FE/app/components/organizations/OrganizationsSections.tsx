@@ -1,5 +1,6 @@
 ﻿import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ProgressBar, SectionCard, StatusBadge } from './OrganizationUiParts';
+import { OperatingFeeSummaryPanel } from '../governance/OperatingFeeSummaryPanel';
 import { transparencyTransactionRows } from './mockData';
 import { ApiErrorDetail, ApiErrorResponse, fetchApi, buildApiUrl } from '@/app/utils/apiClient';
 import { readAuthSession } from '@/app/utils/authSession';
@@ -1710,6 +1711,7 @@ export function DisbursementSection({
                     </div>
                     <p className="text-lg font-bold text-[#0E7C6B]">{formatCurrencyFromNumber(disbursement.amount)} ₫</p>
                   </div>
+                  <OperatingFeeSummaryPanel requestId={disbursement.requestId} userId={organizationUserId} />
                 </div>
               ))
             )
@@ -1793,6 +1795,7 @@ export function CreateDisbursementModal({
   onCreated
 }: CreateDisbursementModalProps) {
   const [formData, setFormData] = useState<CreateDisbursementFormData>(createDisbursementDefaultFormState);
+  const [budgetEvidenceCid, setBudgetEvidenceCid] = useState('');
   const [formErrors, setFormErrors] = useState<CreateDisbursementFormErrors>({});
   const [evidencePhotos, setEvidencePhotos] = useState<CapturedEvidencePhoto[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1842,7 +1845,7 @@ export function CreateDisbursementModal({
   useEffect(() => {
     let isComponentMounted = true;
 
-    /** Hàm tải hạn mức giải ngân tối đa. Mục đích: hiển thị rule reserve 20% từ backend đúng với FR7. */
+    /** Tải hạn mức Executor sau giữ lại 3% và áp trần theo đợt. */
     const loadMaxWithdrawableAmount = async () => {
       const authSession = readAuthSession();
       if (!authSession?.accessToken) {
@@ -1915,6 +1918,7 @@ export function CreateDisbursementModal({
           projectId: project.projectId,
           amount: Number(formData.amount),
           usagePurpose: formData.usagePurpose.trim(),
+          budgetEvidenceCid: budgetEvidenceCid || undefined,
           evidencePhotos: evidencePhotos.map(({ localId, previewObjectUrl, ...photo }) => photo),
           clientSubmittedAt: new Date().toISOString(),
           requestMode: formData.requestMode,
@@ -1986,7 +1990,7 @@ export function CreateDisbursementModal({
               ) : maxWithdrawableErrorMessage ? (
                 <p className="mt-1 text-xs text-[#DC2626]">{maxWithdrawableErrorMessage}</p>
               ) : (
-                <p className="mt-1 text-xs text-[#0E7C6B]">Hạn mức khả dụng tối đa: {maxWithdrawableAmount !== null ? `${formatCurrencyFromNumber(maxWithdrawableAmount)} ₫` : '--'} · Reserve: 20%</p>
+                <p className="mt-1 text-xs text-[#0E7C6B]">Hạn mức khả dụng tối đa: {maxWithdrawableAmount !== null ? `${formatCurrencyFromNumber(maxWithdrawableAmount)} ₫` : '--'} · Giữ lại: 3%</p>
               )}
             </div>
 
@@ -2004,6 +2008,12 @@ export function CreateDisbursementModal({
               {formErrors.usagePurpose ? <p className="mt-1 text-xs text-[#DC2626]">{formErrors.usagePurpose}</p> : null}
             </div>
 
+            <label className="md:col-span-2 text-sm">Tài liệu dự toán đã nộp (tính mức đầy đủ hồ sơ đợt 1)
+              <select className="mt-1 w-full rounded border border-slate-300 p-2" value={budgetEvidenceCid} onChange={event => setBudgetEvidenceCid(event.target.value)}>
+                <option value="">Chưa có tài liệu dự toán</option>
+                {(project.evidenceFiles || []).map(file => <option key={file.cid} value={file.cid}>{file.fileName}</option>)}
+              </select>
+            </label>
             {formData.requestMode === 'EMERGENCY' ? (
               <div className="md:col-span-2">
                 <p className="mb-1 text-xs font-semibold text-[#374151]">Lý do khẩn cấp</p>
