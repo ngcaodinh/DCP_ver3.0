@@ -5,6 +5,7 @@ import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {DcpCharityToken} from "./DcpCharityToken.sol";
+import {IDisbursementExecutorBinding} from "./IDisbursementExecutorBinding.sol";
 
 /**
  * @title DcpDonationRanking
@@ -30,6 +31,8 @@ contract DcpDonationRanking is AccessControl, Pausable, ReentrancyGuard {
     }
 
     DcpCharityToken public immutable charityToken;
+    /// @notice Executor duy nhất được đóng dự án; nối một lần, không phụ thuộc role có thể cấp lại.
+    address public disbursementExecutor;
     mapping(uint256 => ProjectSnapshot) private projectById;
     mapping(uint256 => mapping(address => bool)) private donorByProject;
 
@@ -40,6 +43,9 @@ contract DcpDonationRanking is AccessControl, Pausable, ReentrancyGuard {
     error InvalidProjectState();
     error InvalidProjectStateTransition();
     error TransferFromFailed();
+    error ExecutorAlreadyBound();
+    error OnlyDisbursementExecutor();
+    event DisbursementExecutorBound(address indexed executor);
 
     event ProjectCreated(
         uint256 indexed projectId,
@@ -101,11 +107,26 @@ contract DcpDonationRanking is AccessControl, Pausable, ReentrancyGuard {
         emit ProjectCreated(projectId, ProjectStatus.Draft);
     }
 
-    /** @notice Cập nhật trạng thái dự án theo luồng cho phép để tránh nhảy trạng thái tùy ý. */
+    /** @notice Nối Executor đúng token/kho một lần; thiếu cấu hình thì mọi lệnh đóng dự án đều bị chặn. */
+    function setDisbursementExecutor(address executor) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (disbursementExecutor != address(0)) revert ExecutorAlreadyBound();
+        if (executor.code.length == 0) revert InvalidAddress();
+        IDisbursementExecutorBinding binding = IDisbursementExecutorBinding(executor);
+        if (binding.charityToken() != address(charityToken) || binding.donationRanking() != address(this)) revert InvalidAddress();
+        disbursementExecutor = executor;
+        emit DisbursementExecutorBound(executor);
+    }
+
+    /** @notice Chỉ Executor sau 5/5 được đóng dự án; các bước vận hành khác vẫn dùng projectManagerRole. */
     function setProjectStatus(
         uint256 projectId,
         ProjectStatus newStatus
-    ) external onlyRole(projectManagerRole) whenNotPaused {
+    ) external whenNotPaused {
+        if (newStatus == ProjectStatus.Closed) {
+            if (msg.sender != disbursementExecutor) revert OnlyDisbursementExecutor();
+        } else {
+            _checkRole(projectManagerRole);
+        }
         if (projectId == 0) revert InvalidProjectId();
         ProjectSnapshot storage projectSnapshot = projectById[projectId];
         if (!projectSnapshot.exists) revert ProjectNotFound();

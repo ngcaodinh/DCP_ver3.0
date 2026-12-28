@@ -9,6 +9,7 @@
     "deploy": "hardhat run scripts/deploy-impact-sbt.js --network amoy",
     "deploy:auditor-staking": "hardhat run scripts/deploy-auditor-staking.js --network amoy",
     "deploy:committee-governance": "hardhat run scripts/deploy-committee-governance.js --network amoy",
+    "deploy:disbursement-governance": "hardhat run scripts/deploy-disbursement-governance.js --network amoy",
     "dev:node": "node scripts/check-port.js && hardhat node",
     "deploy:local": "hardhat run scripts/deploy.js --network localhost"
   },
@@ -23,7 +24,7 @@
     "chai": "^5.1.2",
     "hardhat": "^3.1.11",
     "mocha": "^11.0.0",
-    "solc": "^0.8.20",
+    "solc": "0.8.28",
     "tsx": "^4.19.3",
     "typescript": "^5.8.3"
   },

@@ -11,44 +11,68 @@ import * as Contracts from "./index.js";
 declare module "@nomicfoundation/hardhat-ethers/types" {
   interface HardhatEthersHelpers extends HardhatEthersHelpersBase {
   getContractFactory(name: 'AuditorStaking', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.AuditorStaking__factory>
-getContractFactory(name: 'DisbursementVault', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.DisbursementVault__factory>
+getContractFactory(name: 'DisbursementExecutor', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.DisbursementExecutor__factory>
+getContractFactory(name: 'IEmergencyReserveVaultBinding', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.IEmergencyReserveVaultBinding__factory>
 getContractFactory(name: 'CommitteeGovernance', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.CommitteeGovernance__factory>
-getContractFactory(name: 'DcpDonationRanking', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.DcpDonationRanking__factory>
+getContractFactory(name: 'DisbursementVault', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.DisbursementVault__factory>
 getContractFactory(name: 'DcpCharityToken', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.DcpCharityToken__factory>
-getContractFactory(name: 'IImpactSBT', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.IImpactSBT__factory>
+getContractFactory(name: 'DcpDonationRanking', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.DcpDonationRanking__factory>
+getContractFactory(name: 'EmergencyReserveVault', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.EmergencyReserveVault__factory>
+getContractFactory(name: 'IDisbursementExecutorEmergency', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.IDisbursementExecutorEmergency__factory>
+getContractFactory(name: 'ICommitteeGovernance', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.ICommitteeGovernance__factory>
 getContractFactory(name: 'IERC5192', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.IERC5192__factory>
 getContractFactory(name: 'ImpactSBT', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.ImpactSBT__factory>
+getContractFactory(name: 'IDisbursementExecutorBinding', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.IDisbursementExecutorBinding__factory>
 getContractFactory(name: 'MultisigDisbursement', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.MultisigDisbursement__factory>
+getContractFactory(name: 'IImpactSBT', signerOrOptions?: ethers.Signer | FactoryOptions): Promise<Contracts.IImpactSBT__factory>
 
   getContractAt(name: 'AuditorStaking', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.AuditorStaking>
-getContractAt(name: 'DisbursementVault', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.DisbursementVault>
+getContractAt(name: 'DisbursementExecutor', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.DisbursementExecutor>
+getContractAt(name: 'IEmergencyReserveVaultBinding', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.IEmergencyReserveVaultBinding>
 getContractAt(name: 'CommitteeGovernance', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.CommitteeGovernance>
-getContractAt(name: 'DcpDonationRanking', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.DcpDonationRanking>
+getContractAt(name: 'DisbursementVault', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.DisbursementVault>
 getContractAt(name: 'DcpCharityToken', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.DcpCharityToken>
-getContractAt(name: 'IImpactSBT', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.IImpactSBT>
+getContractAt(name: 'DcpDonationRanking', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.DcpDonationRanking>
+getContractAt(name: 'EmergencyReserveVault', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.EmergencyReserveVault>
+getContractAt(name: 'IDisbursementExecutorEmergency', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.IDisbursementExecutorEmergency>
+getContractAt(name: 'ICommitteeGovernance', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.ICommitteeGovernance>
 getContractAt(name: 'IERC5192', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.IERC5192>
 getContractAt(name: 'ImpactSBT', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.ImpactSBT>
+getContractAt(name: 'IDisbursementExecutorBinding', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.IDisbursementExecutorBinding>
 getContractAt(name: 'MultisigDisbursement', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.MultisigDisbursement>
+getContractAt(name: 'IImpactSBT', address: string | ethers.Addressable, signer?: ethers.Signer): Promise<Contracts.IImpactSBT>
 
   deployContract(name: 'AuditorStaking', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.AuditorStaking>
-deployContract(name: 'DisbursementVault', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DisbursementVault>
+deployContract(name: 'DisbursementExecutor', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DisbursementExecutor>
+deployContract(name: 'IEmergencyReserveVaultBinding', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IEmergencyReserveVaultBinding>
 deployContract(name: 'CommitteeGovernance', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.CommitteeGovernance>
-deployContract(name: 'DcpDonationRanking', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DcpDonationRanking>
+deployContract(name: 'DisbursementVault', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DisbursementVault>
 deployContract(name: 'DcpCharityToken', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DcpCharityToken>
-deployContract(name: 'IImpactSBT', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IImpactSBT>
+deployContract(name: 'DcpDonationRanking', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DcpDonationRanking>
+deployContract(name: 'EmergencyReserveVault', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.EmergencyReserveVault>
+deployContract(name: 'IDisbursementExecutorEmergency', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IDisbursementExecutorEmergency>
+deployContract(name: 'ICommitteeGovernance', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.ICommitteeGovernance>
 deployContract(name: 'IERC5192', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IERC5192>
 deployContract(name: 'ImpactSBT', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.ImpactSBT>
+deployContract(name: 'IDisbursementExecutorBinding', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IDisbursementExecutorBinding>
 deployContract(name: 'MultisigDisbursement', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.MultisigDisbursement>
+deployContract(name: 'IImpactSBT', signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IImpactSBT>
 
   deployContract(name: 'AuditorStaking', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.AuditorStaking>
-deployContract(name: 'DisbursementVault', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DisbursementVault>
+deployContract(name: 'DisbursementExecutor', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DisbursementExecutor>
+deployContract(name: 'IEmergencyReserveVaultBinding', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IEmergencyReserveVaultBinding>
 deployContract(name: 'CommitteeGovernance', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.CommitteeGovernance>
-deployContract(name: 'DcpDonationRanking', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DcpDonationRanking>
+deployContract(name: 'DisbursementVault', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DisbursementVault>
 deployContract(name: 'DcpCharityToken', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DcpCharityToken>
-deployContract(name: 'IImpactSBT', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IImpactSBT>
+deployContract(name: 'DcpDonationRanking', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.DcpDonationRanking>
+deployContract(name: 'EmergencyReserveVault', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.EmergencyReserveVault>
+deployContract(name: 'IDisbursementExecutorEmergency', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IDisbursementExecutorEmergency>
+deployContract(name: 'ICommitteeGovernance', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.ICommitteeGovernance>
 deployContract(name: 'IERC5192', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IERC5192>
 deployContract(name: 'ImpactSBT', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.ImpactSBT>
+deployContract(name: 'IDisbursementExecutorBinding', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IDisbursementExecutorBinding>
 deployContract(name: 'MultisigDisbursement', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.MultisigDisbursement>
+deployContract(name: 'IImpactSBT', args: any[], signerOrOptions?: ethers.Signer | DeployContractOptions): Promise<Contracts.IImpactSBT>
 
     // default types
     getContractFactory(

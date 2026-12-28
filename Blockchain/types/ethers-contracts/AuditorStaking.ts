@@ -6,11 +6,12 @@ import type { TypedContractEvent, TypedDeferredTopicFilter, TypedEventLog, Typed
   
 
   export interface AuditorStakingInterface extends Interface {
-    getFunction(nameOrSignature: "DEFAULT_ADMIN_ROLE" | "fundRewardPool" | "getRoleAdmin" | "grantRole" | "hasRole" | "minimumStakeThreshold" | "pauseContract" | "paused" | "payReward" | "pendingWithdrawAmount" | "renounceRole" | "requestUnstake" | "revokeRole" | "rewardPool" | "setMinimumStakeThreshold" | "slash" | "slasherRole" | "stake" | "stakeToken" | "stakedBalance" | "supportsInterface" | "unbondingPeriodSeconds" | "unbondingReleaseAt" | "unpauseContract" | "withdraw"): FunctionFragment;
+    getFunction(nameOrSignature: "DEFAULT_ADMIN_ROLE" | "disbursementExecutor" | "fundRewardPool" | "getRoleAdmin" | "grantRole" | "hasRole" | "minimumStakeThreshold" | "pauseContract" | "paused" | "payReward" | "pendingWithdrawAmount" | "renounceRole" | "requestUnstake" | "revokeRole" | "rewardPool" | "setDisbursementExecutor" | "setMinimumStakeThreshold" | "slash" | "slasherRole" | "stake" | "stakeToken" | "stakedBalance" | "supportsInterface" | "unbondingPeriodSeconds" | "unbondingReleaseAt" | "unpauseContract" | "withdraw"): FunctionFragment;
 
-    getEvent(nameOrSignatureOrTopic: "MinimumStakeThresholdUpdated" | "Paused" | "RewardPoolFunded" | "Rewarded" | "RoleAdminChanged" | "RoleGranted" | "RoleRevoked" | "Slashed" | "Staked" | "Unpaused" | "UnstakeRequested" | "Withdrawn"): EventFragment;
+    getEvent(nameOrSignatureOrTopic: "DisbursementExecutorBound" | "MinimumStakeThresholdUpdated" | "Paused" | "RewardPoolFunded" | "Rewarded" | "RoleAdminChanged" | "RoleGranted" | "RoleRevoked" | "Slashed" | "Staked" | "Unpaused" | "UnstakeRequested" | "Withdrawn"): EventFragment;
 
     encodeFunctionData(functionFragment: 'DEFAULT_ADMIN_ROLE', values?: undefined): string;
+encodeFunctionData(functionFragment: 'disbursementExecutor', values?: undefined): string;
 encodeFunctionData(functionFragment: 'fundRewardPool', values: [BigNumberish]): string;
 encodeFunctionData(functionFragment: 'getRoleAdmin', values: [BytesLike]): string;
 encodeFunctionData(functionFragment: 'grantRole', values: [BytesLike, AddressLike]): string;
@@ -24,6 +25,7 @@ encodeFunctionData(functionFragment: 'renounceRole', values: [BytesLike, Address
 encodeFunctionData(functionFragment: 'requestUnstake', values: [BigNumberish]): string;
 encodeFunctionData(functionFragment: 'revokeRole', values: [BytesLike, AddressLike]): string;
 encodeFunctionData(functionFragment: 'rewardPool', values?: undefined): string;
+encodeFunctionData(functionFragment: 'setDisbursementExecutor', values: [AddressLike]): string;
 encodeFunctionData(functionFragment: 'setMinimumStakeThreshold', values: [BigNumberish]): string;
 encodeFunctionData(functionFragment: 'slash', values: [AddressLike, BigNumberish, string]): string;
 encodeFunctionData(functionFragment: 'slasherRole', values?: undefined): string;
@@ -37,6 +39,7 @@ encodeFunctionData(functionFragment: 'unpauseContract', values?: undefined): str
 encodeFunctionData(functionFragment: 'withdraw', values?: undefined): string;
 
     decodeFunctionResult(functionFragment: 'DEFAULT_ADMIN_ROLE', data: BytesLike): Result;
+decodeFunctionResult(functionFragment: 'disbursementExecutor', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'fundRewardPool', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'getRoleAdmin', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'grantRole', data: BytesLike): Result;
@@ -50,6 +53,7 @@ decodeFunctionResult(functionFragment: 'renounceRole', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'requestUnstake', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'revokeRole', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'rewardPool', data: BytesLike): Result;
+decodeFunctionResult(functionFragment: 'setDisbursementExecutor', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'setMinimumStakeThreshold', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'slash', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'slasherRole', data: BytesLike): Result;
@@ -64,6 +68,18 @@ decodeFunctionResult(functionFragment: 'withdraw', data: BytesLike): Result;
   }
 
   
+    export namespace DisbursementExecutorBoundEvent {
+      export type InputTuple = [executor: AddressLike];
+      export type OutputTuple = [executor: string];
+      export interface OutputObject {executor: string };
+      export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>
+      export type Filter = TypedDeferredTopicFilter<Event>
+      export type Log = TypedEventLog<Event>
+      export type LogDescription = TypedLogDescription<Event>
+    }
+
+  
+
     export namespace MinimumStakeThresholdUpdatedEvent {
       export type InputTuple = [previousThreshold: BigNumberish, newThreshold: BigNumberish];
       export type OutputTuple = [previousThreshold: bigint, newThreshold: bigint];
@@ -250,6 +266,14 @@ decodeFunctionResult(functionFragment: 'withdraw', data: BytesLike): Result;
     
 
     
+    disbursementExecutor: TypedContractMethod<
+      [],
+      [string],
+      'view'
+    >
+    
+
+    
     fundRewardPool: TypedContractMethod<
       [amount: BigNumberish, ],
       [void],
@@ -354,6 +378,14 @@ decodeFunctionResult(functionFragment: 'withdraw', data: BytesLike): Result;
     
 
     
+    setDisbursementExecutor: TypedContractMethod<
+      [executor: AddressLike, ],
+      [void],
+      'nonpayable'
+    >
+    
+
+    
     setMinimumStakeThreshold: TypedContractMethod<
       [newThreshold: BigNumberish, ],
       [void],
@@ -449,6 +481,11 @@ decodeFunctionResult(functionFragment: 'withdraw', data: BytesLike): Result;
       [string],
       'view'
     >;
+getFunction(nameOrSignature: 'disbursementExecutor'): TypedContractMethod<
+      [],
+      [string],
+      'view'
+    >;
 getFunction(nameOrSignature: 'fundRewardPool'): TypedContractMethod<
       [amount: BigNumberish, ],
       [void],
@@ -514,6 +551,11 @@ getFunction(nameOrSignature: 'rewardPool'): TypedContractMethod<
       [bigint],
       'view'
     >;
+getFunction(nameOrSignature: 'setDisbursementExecutor'): TypedContractMethod<
+      [executor: AddressLike, ],
+      [void],
+      'nonpayable'
+    >;
 getFunction(nameOrSignature: 'setMinimumStakeThreshold'): TypedContractMethod<
       [newThreshold: BigNumberish, ],
       [void],
@@ -570,7 +612,8 @@ getFunction(nameOrSignature: 'withdraw'): TypedContractMethod<
       'nonpayable'
     >;
 
-    getEvent(key: 'MinimumStakeThresholdUpdated'): TypedContractEvent<MinimumStakeThresholdUpdatedEvent.InputTuple, MinimumStakeThresholdUpdatedEvent.OutputTuple, MinimumStakeThresholdUpdatedEvent.OutputObject>;
+    getEvent(key: 'DisbursementExecutorBound'): TypedContractEvent<DisbursementExecutorBoundEvent.InputTuple, DisbursementExecutorBoundEvent.OutputTuple, DisbursementExecutorBoundEvent.OutputObject>;
+getEvent(key: 'MinimumStakeThresholdUpdated'): TypedContractEvent<MinimumStakeThresholdUpdatedEvent.InputTuple, MinimumStakeThresholdUpdatedEvent.OutputTuple, MinimumStakeThresholdUpdatedEvent.OutputObject>;
 getEvent(key: 'Paused'): TypedContractEvent<PausedEvent.InputTuple, PausedEvent.OutputTuple, PausedEvent.OutputObject>;
 getEvent(key: 'RewardPoolFunded'): TypedContractEvent<RewardPoolFundedEvent.InputTuple, RewardPoolFundedEvent.OutputTuple, RewardPoolFundedEvent.OutputObject>;
 getEvent(key: 'Rewarded'): TypedContractEvent<RewardedEvent.InputTuple, RewardedEvent.OutputTuple, RewardedEvent.OutputObject>;
@@ -585,6 +628,10 @@ getEvent(key: 'Withdrawn'): TypedContractEvent<WithdrawnEvent.InputTuple, Withdr
 
     filters: {
       
+      'DisbursementExecutorBound(address)': TypedContractEvent<DisbursementExecutorBoundEvent.InputTuple, DisbursementExecutorBoundEvent.OutputTuple, DisbursementExecutorBoundEvent.OutputObject>;
+      DisbursementExecutorBound: TypedContractEvent<DisbursementExecutorBoundEvent.InputTuple, DisbursementExecutorBoundEvent.OutputTuple, DisbursementExecutorBoundEvent.OutputObject>;
+    
+
       'MinimumStakeThresholdUpdated(uint256,uint256)': TypedContractEvent<MinimumStakeThresholdUpdatedEvent.InputTuple, MinimumStakeThresholdUpdatedEvent.OutputTuple, MinimumStakeThresholdUpdatedEvent.OutputObject>;
       MinimumStakeThresholdUpdated: TypedContractEvent<MinimumStakeThresholdUpdatedEvent.InputTuple, MinimumStakeThresholdUpdatedEvent.OutputTuple, MinimumStakeThresholdUpdatedEvent.OutputObject>;
     

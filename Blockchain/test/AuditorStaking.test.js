@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { network } from 'hardhat';
+import { deployDisbursementFixture, signCommitteeDecision, DEFAULT_REASON } from './disbursement-test-helpers.js';
 
 const INITIAL_THRESHOLD = 3_000_000n;
 const INITIAL_STAKE = 5_000_000n;
@@ -9,12 +9,8 @@ const UNBONDING_PERIOD_SECONDS = 7n * 24n * 60n * 60n;
  * Triển khai token DCT và AuditorStaking với các tài khoản độc lập cho từng kịch bản.
  */
 async function deployAuditorStakingFixture() {
-  const { ethers } = await network.create();
-  const [admin, slasher, staker, auditor, otherAccount] = await ethers.getSigners();
-
-  const tokenFactory = await ethers.getContractFactory('DcpCharityToken');
-  const stakeToken = await tokenFactory.deploy(admin.address);
-  await stakeToken.waitForDeployment();
+  const fixture = await deployDisbursementFixture();
+  const { ethers, admin, regulatory: slasher, outsider: staker, beneficiary: auditor, requestCreator: otherAccount, token: stakeToken, executor } = fixture;
 
   await stakeToken.grantMinterRole(admin.address);
   await stakeToken.mintFromBackend(staker.address, INITIAL_STAKE, 'AUDITOR_STAKING_TEST_STAKER');
@@ -29,8 +25,19 @@ async function deployAuditorStakingFixture() {
     slasher.address
   );
   await auditorStaking.waitForDeployment();
+  await auditorStaking.setDisbursementExecutor(await executor.getAddress());
+  await executor.setAuditorStaking(await auditorStaking.getAddress());
+  let nonceBase = 0n;
+  /** Ký đủ năm ghế cho mỗi lệnh phạt để các test kế toán đi qua đúng cổng H2. */
+  async function slash(stakerAddress, amount, reasonCode) {
+    const signatures = await signCommitteeDecision(fixture, [fixture.chair, ...fixture.members], {
+      kind: 1, subjectId: await executor.auditorSlashSubjectId(stakerAddress, amount, reasonCode), approved: true, reasonHash: DEFAULT_REASON, nonceBase
+    });
+    nonceBase += 10n;
+    return executor.slashAuditor(stakerAddress, amount, reasonCode, DEFAULT_REASON, signatures);
+  }
 
-  return { admin, slasher, staker, auditor, otherAccount, stakeToken, auditorStaking, ethers };
+  return { admin, slasher, staker, auditor, otherAccount, stakeToken, auditorStaking, ethers, executor, slash };
 }
 
 /**
@@ -132,8 +139,8 @@ describe('AuditorStaking', function () {
     await expectAccountingInvariant(auditorStaking, stakeToken, [staker]);
   });
 
-  it('allows only the slasher to slash and retains the penalty in rewardPool', async function () {
-    const { slasher, staker, otherAccount, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
+  it('allows only the unanimous Executor decision to slash and retains the penalty in rewardPool', async function () {
+    const { slash, staker, otherAccount, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
     const stakeAmount = 3_000_000n;
     const slashAmount = 900_000n;
 
@@ -141,10 +148,10 @@ describe('AuditorStaking', function () {
     await auditorStaking.connect(staker).stake(stakeAmount);
 
     await expect(auditorStaking.connect(otherAccount).slash(staker.address, slashAmount, 'UNAUTHORIZED'))
-      .to.be.revertedWithCustomError(auditorStaking, 'AccessControlUnauthorizedAccount');
+      .to.be.revertedWithCustomError(auditorStaking, 'OnlyDisbursementExecutor');
 
     const balanceBeforeSlash = await stakeToken.balanceOf(await auditorStaking.getAddress());
-    await auditorStaking.connect(slasher).slash(staker.address, slashAmount, 'INCORRECT_FIELD_VERDICT:1');
+    await slash(staker.address, slashAmount, 'INCORRECT_FIELD_VERDICT:1');
 
     expect(await auditorStaking.stakedBalance(staker.address)).to.equal(stakeAmount - slashAmount);
     expect(await auditorStaking.rewardPool()).to.equal(slashAmount);
@@ -153,47 +160,47 @@ describe('AuditorStaking', function () {
   });
 
   it('rejects a slash above the active stake', async function () {
-    const { slasher, staker, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
+    const { slash, staker, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
     const stakeAmount = 3_000_000n;
 
     await stakeToken.connect(staker).approve(await auditorStaking.getAddress(), stakeAmount);
     await auditorStaking.connect(staker).stake(stakeAmount);
 
-    await expect(auditorStaking.connect(slasher).slash(staker.address, stakeAmount + 1n, 'OVER_STAKE'))
+    await expect(slash(staker.address, stakeAmount + 1n, 'OVER_STAKE'))
       .to.be.revertedWithCustomError(auditorStaking, 'InsufficientStakedBalance');
   });
 
   it('rejects an empty or duplicate reason code so off-chain retries cannot apply the same slash twice', async function () {
-    const { slasher, staker, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
+    const { slash, staker, stakeToken, auditorStaking, executor } = await deployAuditorStakingFixture();
     await stakeToken.connect(staker).approve(await auditorStaking.getAddress(), INITIAL_THRESHOLD);
     await auditorStaking.connect(staker).stake(INITIAL_THRESHOLD);
 
-    await expect(auditorStaking.connect(slasher).slash(staker.address, 1n, ''))
-      .to.be.revertedWithCustomError(auditorStaking, 'EmptyReasonCode');
-    await auditorStaking.connect(slasher).slash(staker.address, 1n, 'PENALTY:CASE-1:auditor-1');
-    await expect(auditorStaking.connect(slasher).slash(staker.address, 1n, 'PENALTY:CASE-1:auditor-1'))
+    await expect(slash(staker.address, 1n, ''))
+      .to.be.revertedWithCustomError(executor, 'InvalidArbitrationReason');
+    await slash(staker.address, 1n, 'PENALTY:CASE-1:auditor-1');
+    await expect(slash(staker.address, 1n, 'PENALTY:CASE-1:auditor-1'))
       .to.be.revertedWithCustomError(auditorStaking, 'AlreadyProcessedReasonCode');
   });
 
   it('documents the frozen-contract boundary: pending withdrawals must be collected as off-chain debt', async function () {
-    const { slasher, staker, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
+    const { slash, staker, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
     await stakeToken.connect(staker).approve(await auditorStaking.getAddress(), INITIAL_THRESHOLD);
     await auditorStaking.connect(staker).stake(INITIAL_THRESHOLD);
     await auditorStaking.connect(staker).requestUnstake(INITIAL_THRESHOLD);
 
-    await expect(auditorStaking.connect(slasher).slash(staker.address, 1n, 'PENALTY:PENDING:auditor-1'))
+    await expect(slash(staker.address, 1n, 'PENALTY:PENDING:auditor-1'))
       .to.be.revertedWithCustomError(auditorStaking, 'InsufficientStakedBalance');
   });
 
   it('protects staked balances when a reward exceeds rewardPool and pays valid rewards', async function () {
-    const { slasher, staker, auditor, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
+    const { slash, slasher, staker, auditor, stakeToken, auditorStaking } = await deployAuditorStakingFixture();
     const stakeAmount = 3_000_000n;
     const slashAmount = 900_000n;
     const rewardAmount = 500_000n;
 
     await stakeToken.connect(staker).approve(await auditorStaking.getAddress(), stakeAmount);
     await auditorStaking.connect(staker).stake(stakeAmount);
-    await auditorStaking.connect(slasher).slash(staker.address, slashAmount, 'PENALTY:1');
+    await slash(staker.address, slashAmount, 'PENALTY:1');
 
     await expect(auditorStaking.connect(slasher).payReward(auditor.address, slashAmount + 1n, 'REWARD:OVER'))
       .to.be.revertedWithCustomError(auditorStaking, 'InsufficientRewardPool');
@@ -223,14 +230,14 @@ describe('AuditorStaking', function () {
   });
 
   it('pauses new stakes without trapping withdrawals or stopping slashing and rewards', async function () {
-    const { admin, slasher, staker, auditor, stakeToken, auditorStaking, ethers } = await deployAuditorStakingFixture();
+    const { slash, admin, slasher, staker, auditor, stakeToken, auditorStaking, ethers } = await deployAuditorStakingFixture();
     const stakeAmount = 3_000_000n;
     const slashAmount = 900_000n;
 
     await stakeToken.connect(staker).approve(await auditorStaking.getAddress(), stakeAmount);
     await auditorStaking.connect(staker).stake(stakeAmount);
     await auditorStaking.connect(staker).requestUnstake(1_000_000n);
-    await auditorStaking.connect(slasher).slash(staker.address, slashAmount, 'PENALTY:PAUSED');
+    await slash(staker.address, slashAmount, 'PENALTY:PAUSED');
     await auditorStaking.connect(admin).pauseContract();
 
     await expect(auditorStaking.connect(staker).stake(1n))

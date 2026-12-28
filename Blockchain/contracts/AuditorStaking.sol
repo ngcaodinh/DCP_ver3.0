@@ -6,6 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IDisbursementExecutorBinding} from "./IDisbursementExecutorBinding.sol";
 
 /**
  * @title AuditorStaking
@@ -17,7 +18,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
-    /// @dev Hash vai trò được phép phạt cọc và chi thưởng cho Kiểm toán viên.
+    /// @dev Giữ ABI vai trò cũ cho chi thưởng; quyền phạt chỉ thuộc Executor sau quyết định 5/5.
     bytes32 private constant _SLASHER_ROLE = keccak256("SLASHER_ROLE");
 
     /// @dev Khoảng thời gian bắt buộc phải chờ trước khi rút cọc.
@@ -47,6 +48,11 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
 
     /// @notice Token DCT được dùng cho toàn bộ nghiệp vụ cọc và thưởng.
     IERC20 public immutable stakeToken;
+    /// @notice Executor duy nhất được phạt cọc, không thể thay sau khi nối dây.
+    address public disbursementExecutor;
+    error ExecutorAlreadyBound();
+    error OnlyDisbursementExecutor();
+    event DisbursementExecutorBound(address indexed executor);
 
     /// @dev Struct buộc ngưỡng cọc và quỹ thưởng dùng chung đúng một storage slot.
     GlobalAccounting private _globalAccounting;
@@ -54,7 +60,7 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
     /// @dev Gom toàn bộ trạng thái theo ví vào một mapping để chỉ tính một storage base slot.
     mapping(address staker => StakeAccount account) private _stakeAccounts;
 
-    /// @dev Mỗi reasonCode chỉ được phép tạo đúng một thay đổi giá trị on-chain.
+    /// @dev Mỗi reasonCode chỉ được xử lý một lần trong từng nghiệp vụ thưởng hoặc phạt.
     mapping(bytes32 reasonCodeHash => bool isProcessed)
         private _processedReasonCodes;
 
@@ -110,7 +116,7 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
     );
 
     /**
-     * @notice Khởi tạo contract, cấu hình token cọc, admin, ngưỡng cọc và tài khoản có quyền phạt.
+     * @notice Khởi tạo token cọc, admin, ngưỡng cọc và tài khoản chi thưởng; quyền phạt chờ nối Executor.
      * @dev Pin compiler 0.8.28 và từ chối địa chỉ token không có bytecode để ngăn cấu hình sai.
      */
     constructor(
@@ -135,7 +141,7 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
     }
 
     /**
-     * @notice Đọc mã vai trò được phép phạt cọc và chi thưởng.
+     * @notice Đọc mã vai trò chi thưởng giữ tên ABI cũ; vai này không còn quyền phạt cọc.
      * @dev Getter thủ công giữ nguyên ABI trong khi constant nội bộ không sinh getter tự động.
      */
     function slasherRole() external pure returns (bytes32) {
@@ -257,15 +263,24 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
         emit Withdrawn(staker, amount);
     }
 
+    /** @notice Nối Executor cùng token một lần; SLASHER_ROLE không thể dùng để vượt quyết định 5/5. */
+    function setDisbursementExecutor(address executor) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (disbursementExecutor != address(0)) revert ExecutorAlreadyBound();
+        if (executor.code.length == 0 || IDisbursementExecutorBinding(executor).charityToken() != address(stakeToken)) revert InvalidAddress();
+        disbursementExecutor = executor;
+        emit DisbursementExecutorBound(executor);
+    }
+
     /**
-     * @notice Phạt cọc của Kiểm toán viên và giữ số token bị phạt trong quỹ thưởng.
+     * @notice Phạt cọc theo lệnh Executor đã xác minh 5/5 và giữ token trong quỹ thưởng.
      * @dev nonReentrant đứng đầu; không dùng whenNotPaused để phạt vẫn chạy khi tạm dừng cọc mới.
      */
     function slash(
         address staker,
         uint256 amount,
         string calldata reasonCode
-    ) external nonReentrant onlyRole(_SLASHER_ROLE) {
+    ) external nonReentrant {
+        if (msg.sender != disbursementExecutor) revert OnlyDisbursementExecutor();
         if (staker == address(0)) revert InvalidAddress();
         if (amount == 0) revert InvalidAmount();
 
@@ -276,7 +291,7 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
         uint128 newRewardPool = _toPackedAmount(
             uint256(_globalAccounting.rewardPool) + amount
         );
-        _consumeReasonCode(reasonCode);
+        _consumeReasonCode(reasonCode, true);
 
         // Phép trừ an toàn vì amount đã được kiểm tra không vượt quá số dư hiện tại.
         unchecked {
@@ -318,7 +333,7 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
 
         uint256 currentRewardPool = _globalAccounting.rewardPool;
         if (amount > currentRewardPool) revert InsufficientRewardPool();
-        _consumeReasonCode(reasonCode);
+        _consumeReasonCode(reasonCode, false);
 
         // Phép trừ an toàn vì amount đã được kiểm tra không vượt quá quỹ thưởng.
         unchecked {
@@ -367,10 +382,11 @@ contract AuditorStaking is AccessControl, Pausable, ReentrancyGuard {
      * @notice Xác thực và đánh dấu reasonCode đã xử lý để chặn phạt hoặc trả thưởng trùng khi retry.
      * @dev Storage write zero-to-one là bắt buộc để bảo đảm idempotency on-chain.
      */
-    function _consumeReasonCode(string calldata reasonCode) internal {
+    function _consumeReasonCode(string calldata reasonCode, bool isPenalty) internal {
         if (bytes(reasonCode).length == 0) revert EmptyReasonCode();
 
-        bytes32 reasonCodeHash = keccak256(bytes(reasonCode));
+        // Ví chi thưởng không được tiêu trước mã phạt để chặn phán quyết 5/5 của Executor.
+        bytes32 reasonCodeHash = keccak256(abi.encode(isPenalty, reasonCode));
         if (_processedReasonCodes[reasonCodeHash])
             revert AlreadyProcessedReasonCode();
 

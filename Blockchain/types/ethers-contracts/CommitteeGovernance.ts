@@ -3,18 +3,18 @@
 /* eslint-disable */
 import type { BaseContract, BigNumberish, BytesLike, FunctionFragment, Result, Interface, EventFragment, AddressLike, ContractRunner, ContractMethod, Listener } from "ethers"
 import type { TypedContractEvent, TypedDeferredTopicFilter, TypedEventLog, TypedLogDescription, TypedListener, TypedContractMethod } from "./common.js"
-
+  
 export declare namespace CommitteeGovernance {
-
+      
     export type SignatureStruct = {signer: AddressLike, nonce: BigNumberish, deadline: BigNumberish, signature: BytesLike}
 
     export type SignatureStructOutput = [signer: string, nonce: bigint, deadline: bigint, signature: string] & {signer: string, nonce: bigint, deadline: bigint, signature: string }
-
+  
 
     export type SeatChangeProposalStruct = {oldSeat: AddressLike, effectiveAt: BigNumberish, expiresAt: BigNumberish, role: BigNumberish, executed: boolean, newSeat: AddressLike, proposedAtEpoch: BigNumberish}
 
     export type SeatChangeProposalStructOutput = [oldSeat: string, effectiveAt: bigint, expiresAt: bigint, role: bigint, executed: boolean, newSeat: string, proposedAtEpoch: bigint] & {oldSeat: string, effectiveAt: bigint, expiresAt: bigint, role: bigint, executed: boolean, newSeat: string, proposedAtEpoch: bigint }
-
+  
     }
 
   export interface CommitteeGovernanceInterface extends Interface {
@@ -63,7 +63,7 @@ decodeFunctionResult(functionFragment: 'seatsBootstrapped', data: BytesLike): Re
 decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
   }
 
-
+  
     export namespace DecisionRecordedEvent {
       export type InputTuple = [kind: BigNumberish, subjectId: BytesLike, approved: boolean, voters: AddressLike[], reasonHash: BytesLike];
       export type OutputTuple = [kind: bigint, subjectId: string, approved: boolean, voters: string[], reasonHash: string];
@@ -74,7 +74,7 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
       export type LogDescription = TypedLogDescription<Event>
     }
 
-
+  
 
     export namespace EIP712DomainChangedEvent {
       export type InputTuple = [];
@@ -86,7 +86,7 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
       export type LogDescription = TypedLogDescription<Event>
     }
 
-
+  
 
     export namespace GovernancePauseUpdatedEvent {
       export type InputTuple = [isPaused: boolean, pausedUntil: BigNumberish, pauseSequence: BigNumberish];
@@ -98,7 +98,7 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
       export type LogDescription = TypedLogDescription<Event>
     }
 
-
+  
 
     export namespace SeatChangeExecutedEvent {
       export type InputTuple = [proposalId: BigNumberish, oldSeat: AddressLike, newSeat: AddressLike];
@@ -110,7 +110,7 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
       export type LogDescription = TypedLogDescription<Event>
     }
 
-
+  
 
     export namespace SeatChangeProposedEvent {
       export type InputTuple = [proposalId: BigNumberish, oldSeat: AddressLike, newSeat: AddressLike, approvers: AddressLike[], effectiveAt: BigNumberish, expiresAt: BigNumberish, committeeEpoch: BigNumberish];
@@ -122,7 +122,7 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
       export type LogDescription = TypedLogDescription<Event>
     }
 
-
+  
 
     export namespace SeatsBootstrappedEvent {
       export type InputTuple = [seats: [AddressLike, AddressLike, AddressLike, AddressLike, AddressLike], roles: [BigNumberish, BigNumberish, BigNumberish, BigNumberish, BigNumberish]];
@@ -134,16 +134,16 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
       export type LogDescription = TypedLogDescription<Event>
     }
 
-
+  
 
   export interface CommitteeGovernance extends BaseContract {
-
+    
     connect(runner?: ContractRunner | null): CommitteeGovernance;
     waitForDeployment(): Promise<this>;
 
     interface: CommitteeGovernanceInterface;
 
-
+    
   queryFilter<TCEvent extends TypedContractEvent>(
     event: TCEvent,
     fromBlockOrBlockhash?: string | number | undefined,
@@ -157,7 +157,7 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
 
   on<TCEvent extends TypedContractEvent>(event: TCEvent, listener: TypedListener<TCEvent>): Promise<this>
   on<TCEvent extends TypedContractEvent>(filter: TypedDeferredTopicFilter<TCEvent>, listener: TypedListener<TCEvent>): Promise<this>
-
+  
   once<TCEvent extends TypedContractEvent>(event: TCEvent, listener: TypedListener<TCEvent>): Promise<this>
   once<TCEvent extends TypedContractEvent>(filter: TypedDeferredTopicFilter<TCEvent>, listener: TypedListener<TCEvent>): Promise<this>
 
@@ -168,158 +168,158 @@ decodeFunctionResult(functionFragment: 'setPaused', data: BytesLike): Result;
   removeAllListeners<TCEvent extends TypedContractEvent>(event?: TCEvent): Promise<this>
 
 
-
-
+    
+    
     bootstrapAdmin: TypedContractMethod<
       [],
       [string],
       'view'
     >
+    
 
-
-
+    
     bootstrapSeats: TypedContractMethod<
       [seats: [AddressLike, AddressLike, AddressLike, AddressLike, AddressLike], roles: [BigNumberish, BigNumberish, BigNumberish, BigNumberish, BigNumberish], ],
       [void],
       'nonpayable'
     >
+    
 
-
-
+    
     committeeEpoch: TypedContractMethod<
       [],
       [bigint],
       'view'
     >
+    
 
-
-
+    
     decisionRecorded: TypedContractMethod<
       [decisionKey: BytesLike, ],
       [boolean],
       'view'
     >
+    
 
-
-
+    
     eip712Domain: TypedContractMethod<
       [],
       [[string, string, string, bigint, string, string, bigint[]] & {fields: string, name: string, version: string, chainId: bigint, verifyingContract: string, salt: string, extensions: bigint[] }],
       'view'
     >
+    
 
-
-
+    
     executeSeatChange: TypedContractMethod<
       [proposalId: BigNumberish, ],
       [void],
       'nonpayable'
     >
+    
 
-
-
+    
     getSeats: TypedContractMethod<
       [],
       [[[string, string, string, string, string], [bigint, bigint, bigint, bigint, bigint]] & {seats: [string, string, string, string, string], roles: [bigint, bigint, bigint, bigint, bigint] }],
       'view'
     >
+    
 
-
-
+    
     nonceBitmap: TypedContractMethod<
       [signer: AddressLike, wordPosition: BigNumberish, ],
       [bigint],
       'view'
     >
+    
 
-
-
+    
     pauseSequence: TypedContractMethod<
       [],
       [bigint],
       'view'
     >
+    
 
-
-
+    
     paused: TypedContractMethod<
       [],
       [boolean],
       'view'
     >
+    
 
-
-
+    
     pausedUntil: TypedContractMethod<
       [],
       [bigint],
       'view'
     >
+    
 
-
-
+    
     proposeSeatChange: TypedContractMethod<
       [oldSeat: AddressLike, newSeat: AddressLike, role: BigNumberish, signatures: CommitteeGovernance.SignatureStruct[], ],
       [bigint],
       'nonpayable'
     >
+    
 
-
-
+    
     recordDecision: TypedContractMethod<
       [kind: BigNumberish, subjectId: BytesLike, approved: boolean, reasonHash: BytesLike, signatures: CommitteeGovernance.SignatureStruct[], ],
       [void],
       'nonpayable'
     >
+    
 
-
-
+    
     seatChangeProposalCount: TypedContractMethod<
       [],
       [bigint],
       'view'
     >
+    
 
-
-
+    
     seatChangeProposals: TypedContractMethod<
       [proposalId: BigNumberish, ],
       [CommitteeGovernance.SeatChangeProposalStructOutput],
       'view'
     >
+    
 
-
-
+    
     seatList: TypedContractMethod<
       [arg0: BigNumberish, ],
       [string],
       'view'
     >
+    
 
-
-
+    
     seatOf: TypedContractMethod<
       [seat: AddressLike, ],
       [bigint],
       'view'
     >
+    
 
-
-
+    
     seatsBootstrapped: TypedContractMethod<
       [],
       [boolean],
       'view'
     >
+    
 
-
-
+    
     setPaused: TypedContractMethod<
       [shouldPause: boolean, signatures: CommitteeGovernance.SignatureStruct[], ],
       [void],
       'nonpayable'
     >
-
+    
 
 
     getFunction<T extends ContractMethod = ContractMethod>(key: string | FunctionFragment): T;
@@ -428,29 +428,29 @@ getEvent(key: 'SeatChangeProposed'): TypedContractEvent<SeatChangeProposedEvent.
 getEvent(key: 'SeatsBootstrapped'): TypedContractEvent<SeatsBootstrappedEvent.InputTuple, SeatsBootstrappedEvent.OutputTuple, SeatsBootstrappedEvent.OutputObject>;
 
     filters: {
-
+      
       'DecisionRecorded(uint8,bytes32,bool,address[],bytes32)': TypedContractEvent<DecisionRecordedEvent.InputTuple, DecisionRecordedEvent.OutputTuple, DecisionRecordedEvent.OutputObject>;
       DecisionRecorded: TypedContractEvent<DecisionRecordedEvent.InputTuple, DecisionRecordedEvent.OutputTuple, DecisionRecordedEvent.OutputObject>;
-
+    
 
       'EIP712DomainChanged()': TypedContractEvent<EIP712DomainChangedEvent.InputTuple, EIP712DomainChangedEvent.OutputTuple, EIP712DomainChangedEvent.OutputObject>;
       EIP712DomainChanged: TypedContractEvent<EIP712DomainChangedEvent.InputTuple, EIP712DomainChangedEvent.OutputTuple, EIP712DomainChangedEvent.OutputObject>;
-
+    
 
       'GovernancePauseUpdated(bool,uint40,uint64)': TypedContractEvent<GovernancePauseUpdatedEvent.InputTuple, GovernancePauseUpdatedEvent.OutputTuple, GovernancePauseUpdatedEvent.OutputObject>;
       GovernancePauseUpdated: TypedContractEvent<GovernancePauseUpdatedEvent.InputTuple, GovernancePauseUpdatedEvent.OutputTuple, GovernancePauseUpdatedEvent.OutputObject>;
-
+    
 
       'SeatChangeExecuted(uint256,address,address)': TypedContractEvent<SeatChangeExecutedEvent.InputTuple, SeatChangeExecutedEvent.OutputTuple, SeatChangeExecutedEvent.OutputObject>;
       SeatChangeExecuted: TypedContractEvent<SeatChangeExecutedEvent.InputTuple, SeatChangeExecutedEvent.OutputTuple, SeatChangeExecutedEvent.OutputObject>;
-
+    
 
       'SeatChangeProposed(uint256,address,address,address[],uint256,uint256,uint64)': TypedContractEvent<SeatChangeProposedEvent.InputTuple, SeatChangeProposedEvent.OutputTuple, SeatChangeProposedEvent.OutputObject>;
       SeatChangeProposed: TypedContractEvent<SeatChangeProposedEvent.InputTuple, SeatChangeProposedEvent.OutputTuple, SeatChangeProposedEvent.OutputObject>;
-
+    
 
       'SeatsBootstrapped(address[5],uint8[5])': TypedContractEvent<SeatsBootstrappedEvent.InputTuple, SeatsBootstrappedEvent.OutputTuple, SeatsBootstrappedEvent.OutputObject>;
       SeatsBootstrapped: TypedContractEvent<SeatsBootstrappedEvent.InputTuple, SeatsBootstrappedEvent.OutputTuple, SeatsBootstrappedEvent.OutputObject>;
-
+    
     };
   }

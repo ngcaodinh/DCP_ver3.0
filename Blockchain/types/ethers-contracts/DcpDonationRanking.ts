@@ -13,13 +13,14 @@ export declare namespace DcpDonationRanking {
     }
 
   export interface DcpDonationRankingInterface extends Interface {
-    getFunction(nameOrSignature: "DEFAULT_ADMIN_ROLE" | "charityToken" | "createProject" | "donate" | "getProjectSnapshot" | "getRoleAdmin" | "grantProjectManagerRole" | "grantRole" | "hasDonatedToProject" | "hasRole" | "pauseContract" | "paused" | "projectManagerRole" | "renounceRole" | "revokeProjectManagerRole" | "revokeRole" | "setProjectStatus" | "supportsInterface" | "unpauseContract"): FunctionFragment;
+    getFunction(nameOrSignature: "DEFAULT_ADMIN_ROLE" | "charityToken" | "createProject" | "disbursementExecutor" | "donate" | "getProjectSnapshot" | "getRoleAdmin" | "grantProjectManagerRole" | "grantRole" | "hasDonatedToProject" | "hasRole" | "pauseContract" | "paused" | "projectManagerRole" | "renounceRole" | "revokeProjectManagerRole" | "revokeRole" | "setDisbursementExecutor" | "setProjectStatus" | "supportsInterface" | "unpauseContract"): FunctionFragment;
 
-    getEvent(nameOrSignatureOrTopic: "DonationReceived" | "Paused" | "ProjectCreated" | "ProjectStatusUpdated" | "RoleAdminChanged" | "RoleGranted" | "RolePermissionUpdated" | "RoleRevoked" | "Unpaused"): EventFragment;
+    getEvent(nameOrSignatureOrTopic: "DisbursementExecutorBound" | "DonationReceived" | "Paused" | "ProjectCreated" | "ProjectStatusUpdated" | "RoleAdminChanged" | "RoleGranted" | "RolePermissionUpdated" | "RoleRevoked" | "Unpaused"): EventFragment;
 
     encodeFunctionData(functionFragment: 'DEFAULT_ADMIN_ROLE', values?: undefined): string;
 encodeFunctionData(functionFragment: 'charityToken', values?: undefined): string;
 encodeFunctionData(functionFragment: 'createProject', values: [BigNumberish]): string;
+encodeFunctionData(functionFragment: 'disbursementExecutor', values?: undefined): string;
 encodeFunctionData(functionFragment: 'donate', values: [BigNumberish, BigNumberish, boolean]): string;
 encodeFunctionData(functionFragment: 'getProjectSnapshot', values: [BigNumberish]): string;
 encodeFunctionData(functionFragment: 'getRoleAdmin', values: [BytesLike]): string;
@@ -33,6 +34,7 @@ encodeFunctionData(functionFragment: 'projectManagerRole', values?: undefined): 
 encodeFunctionData(functionFragment: 'renounceRole', values: [BytesLike, AddressLike]): string;
 encodeFunctionData(functionFragment: 'revokeProjectManagerRole', values: [AddressLike]): string;
 encodeFunctionData(functionFragment: 'revokeRole', values: [BytesLike, AddressLike]): string;
+encodeFunctionData(functionFragment: 'setDisbursementExecutor', values: [AddressLike]): string;
 encodeFunctionData(functionFragment: 'setProjectStatus', values: [BigNumberish, BigNumberish]): string;
 encodeFunctionData(functionFragment: 'supportsInterface', values: [BytesLike]): string;
 encodeFunctionData(functionFragment: 'unpauseContract', values?: undefined): string;
@@ -40,6 +42,7 @@ encodeFunctionData(functionFragment: 'unpauseContract', values?: undefined): str
     decodeFunctionResult(functionFragment: 'DEFAULT_ADMIN_ROLE', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'charityToken', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'createProject', data: BytesLike): Result;
+decodeFunctionResult(functionFragment: 'disbursementExecutor', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'donate', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'getProjectSnapshot', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'getRoleAdmin', data: BytesLike): Result;
@@ -53,12 +56,25 @@ decodeFunctionResult(functionFragment: 'projectManagerRole', data: BytesLike): R
 decodeFunctionResult(functionFragment: 'renounceRole', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'revokeProjectManagerRole', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'revokeRole', data: BytesLike): Result;
+decodeFunctionResult(functionFragment: 'setDisbursementExecutor', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'setProjectStatus', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'supportsInterface', data: BytesLike): Result;
 decodeFunctionResult(functionFragment: 'unpauseContract', data: BytesLike): Result;
   }
 
   
+    export namespace DisbursementExecutorBoundEvent {
+      export type InputTuple = [executor: AddressLike];
+      export type OutputTuple = [executor: string];
+      export interface OutputObject {executor: string };
+      export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>
+      export type Filter = TypedDeferredTopicFilter<Event>
+      export type Log = TypedEventLog<Event>
+      export type LogDescription = TypedLogDescription<Event>
+    }
+
+  
+
     export namespace DonationReceivedEvent {
       export type InputTuple = [donor: AddressLike, projectId: BigNumberish, amount: BigNumberish, timestamp: BigNumberish, isAnonymous: boolean];
       export type OutputTuple = [donor: string, projectId: bigint, amount: bigint, timestamp: bigint, isAnonymous: boolean];
@@ -225,6 +241,14 @@ decodeFunctionResult(functionFragment: 'unpauseContract', data: BytesLike): Resu
     
 
     
+    disbursementExecutor: TypedContractMethod<
+      [],
+      [string],
+      'view'
+    >
+    
+
+    
     donate: TypedContractMethod<
       [projectId: BigNumberish, amount: BigNumberish, isAnonymous: boolean, ],
       [void],
@@ -329,6 +353,14 @@ decodeFunctionResult(functionFragment: 'unpauseContract', data: BytesLike): Resu
     
 
     
+    setDisbursementExecutor: TypedContractMethod<
+      [executor: AddressLike, ],
+      [void],
+      'nonpayable'
+    >
+    
+
+    
     setProjectStatus: TypedContractMethod<
       [projectId: BigNumberish, newStatus: BigNumberish, ],
       [void],
@@ -369,6 +401,11 @@ getFunction(nameOrSignature: 'createProject'): TypedContractMethod<
       [projectId: BigNumberish, ],
       [void],
       'nonpayable'
+    >;
+getFunction(nameOrSignature: 'disbursementExecutor'): TypedContractMethod<
+      [],
+      [string],
+      'view'
     >;
 getFunction(nameOrSignature: 'donate'): TypedContractMethod<
       [projectId: BigNumberish, amount: BigNumberish, isAnonymous: boolean, ],
@@ -435,6 +472,11 @@ getFunction(nameOrSignature: 'revokeRole'): TypedContractMethod<
       [void],
       'nonpayable'
     >;
+getFunction(nameOrSignature: 'setDisbursementExecutor'): TypedContractMethod<
+      [executor: AddressLike, ],
+      [void],
+      'nonpayable'
+    >;
 getFunction(nameOrSignature: 'setProjectStatus'): TypedContractMethod<
       [projectId: BigNumberish, newStatus: BigNumberish, ],
       [void],
@@ -451,7 +493,8 @@ getFunction(nameOrSignature: 'unpauseContract'): TypedContractMethod<
       'nonpayable'
     >;
 
-    getEvent(key: 'DonationReceived'): TypedContractEvent<DonationReceivedEvent.InputTuple, DonationReceivedEvent.OutputTuple, DonationReceivedEvent.OutputObject>;
+    getEvent(key: 'DisbursementExecutorBound'): TypedContractEvent<DisbursementExecutorBoundEvent.InputTuple, DisbursementExecutorBoundEvent.OutputTuple, DisbursementExecutorBoundEvent.OutputObject>;
+getEvent(key: 'DonationReceived'): TypedContractEvent<DonationReceivedEvent.InputTuple, DonationReceivedEvent.OutputTuple, DonationReceivedEvent.OutputObject>;
 getEvent(key: 'Paused'): TypedContractEvent<PausedEvent.InputTuple, PausedEvent.OutputTuple, PausedEvent.OutputObject>;
 getEvent(key: 'ProjectCreated'): TypedContractEvent<ProjectCreatedEvent.InputTuple, ProjectCreatedEvent.OutputTuple, ProjectCreatedEvent.OutputObject>;
 getEvent(key: 'ProjectStatusUpdated'): TypedContractEvent<ProjectStatusUpdatedEvent.InputTuple, ProjectStatusUpdatedEvent.OutputTuple, ProjectStatusUpdatedEvent.OutputObject>;
@@ -463,6 +506,10 @@ getEvent(key: 'Unpaused'): TypedContractEvent<UnpausedEvent.InputTuple, Unpaused
 
     filters: {
       
+      'DisbursementExecutorBound(address)': TypedContractEvent<DisbursementExecutorBoundEvent.InputTuple, DisbursementExecutorBoundEvent.OutputTuple, DisbursementExecutorBoundEvent.OutputObject>;
+      DisbursementExecutorBound: TypedContractEvent<DisbursementExecutorBoundEvent.InputTuple, DisbursementExecutorBoundEvent.OutputTuple, DisbursementExecutorBoundEvent.OutputObject>;
+    
+
       'DonationReceived(address,uint256,uint256,uint256,bool)': TypedContractEvent<DonationReceivedEvent.InputTuple, DonationReceivedEvent.OutputTuple, DonationReceivedEvent.OutputObject>;
       DonationReceived: TypedContractEvent<DonationReceivedEvent.InputTuple, DonationReceivedEvent.OutputTuple, DonationReceivedEvent.OutputObject>;
     
